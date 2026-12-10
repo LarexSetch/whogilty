@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Whogilty — responsibility graph</title>
+    <script src="/config.js"></script>
+  </head>
+  <body>
+    <header class="bar">
+      <strong>Whogilty?..</strong>
+      <span id="project" class="muted"></span>
+      <input id="filter" type="search" placeholder="Highlight by path or text…" hidden />
+      <span class="spacer"></span>
+      <span id="status" class="muted" role="status"></span>
+      <button id="refresh" type="button" hidden>Refresh</button>
+      <button id="logout" type="button" hidden>Change token</button>
+    </header>
+
+    <main>
+      <form id="login" class="login" hidden>
+        <h1>Open a project</h1>
+        <p class="muted">Enter the API token of the project. It is kept in this browser.</p>
+        <input id="token" type="password" autocomplete="current-password" placeholder="API token" required />
+        <button type="submit">Open</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+
+      <div id="view" hidden>
+        <div id="cy"></div>
+        <aside id="details">
+          <p class="muted">Select a node to see its details.</p>
+        </aside>
+        <div class="legend">
+          <span><i class="dot unit"></i>Unit</span>
+          <span><i class="dot file"></i>File</span>
+          <span><i class="dot related"></i>File reached by relation</span>
+          <span><i class="dot unlinked"></i>Unlinked file / doc</span>
+          <span><i class="dot doc"></i>Doc</span>
+        </div>
+      </div>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,6 @@
+target
+data
+.git
+.fastembed_cache
+ui/node_modules
+ui/dist

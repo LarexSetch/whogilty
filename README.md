@@ -12,7 +12,7 @@ The graph holds:
 Every node has an embedding, so agents can search the graph with a natural-language task description
 (English and Russian). The full specification is in [docs/specs.md](docs/specs.md).
 
-> **Status:** early development. The layout and commands below describe the target structure.
+> **Status:** early development, not yet released.
 
 ## Components
 
@@ -21,7 +21,7 @@ Every node has an embedding, so agents can search the graph with a natural-langu
 | Backend        | `backend/`     | Rust, SQLite, fastembed-rs         | REST API, storage, embeddings, token auth                      |
 | MCP Gateway    | `mcp-gateway/` | Rust                               | Stateless stdio MCP server that calls the Backend over HTTP |
 | Graph UI       | `ui/`          | TypeScript                         | Browser view of the responsibility graph                       |
-| Docker         | `docker/`, `docker-compose.yml` | nginx                 | Backend + UI behind an nginx router                           |
+| Docker         | `docker-compose.yml`, `docker/router/` | nginx          | Backend + UI behind an nginx router                           |
 
 ```
 [AI Agent] --stdio/MCP--> [MCP Gateway] --HTTP + token--> [Router] --> /api --> [Backend] --> [SQLite]
@@ -32,36 +32,42 @@ One database is one project. A single backend serves several projects: each API 
 
 ## Requirements
 
-* Rust (stable, 2021 edition or newer) with `cargo`
+* Rust 1.80+ with `cargo`, and a C compiler (SQLite is compiled in). On Debian/Ubuntu: `build-essential`,
+  `pkg-config` and `libssl-dev`.
 * Node.js 20+ and npm (UI only)
 * Docker with the Compose plugin (containerized run)
 
-The embedding model (`multilingual-e5-small`) is built into the backend Docker image. A local `cargo run` downloads it
-on first start, which needs network access, and caches it on disk.
+The embedding model (`multilingual-e5-small`) is built into the backend Docker image. A local run downloads it on first
+start into `MODEL_CACHE_DIR`, which needs network access, about 0.5 GB of disk and a few minutes.
 
 ## Configuration
 
 ### Backend
 
-The backend reads a YAML config file. Each entry binds an API token to one project and its SQLite database, so the
-token a client sends selects the project.
+The backend reads a YAML config file (example: [config.example.yaml](config.example.yaml)). Each entry binds an API
+token to one project and its SQLite database, so the token a client sends selects the project. Several tokens may point
+to the same database if they use the same `projectName`.
 
 ```yaml
 # config.yaml
 similarityThreshold: 0.35   # optional; minimum similarity for contextualize hits, applies to all projects
 config:
   - api_token: "token-for-project-a"
-    database: "./data/project-a.sqlite"   # absolute or relative path
+    database: "./project-a.sqlite"   # absolute, or relative to this config file
     projectName: "project-a"
   - api_token: "token-for-project-b"
-    database: "./data/project-b.sqlite"
+    database: "./project-b.sqlite"
     projectName: "project-b"
 ```
 
-| Variable      | Default         | Description                          |
-|---------------|-----------------|--------------------------------------|
-| `CONFIG_PATH` | `./config.yaml` | Path to the config file above        |
-| `BIND_ADDR`   | `0.0.0.0:8080`  | Address the HTTP server listens on   |
+A database file is created on first start if it does not exist.
+
+| Variable          | Default              | Description                                    |
+|-------------------|----------------------|------------------------------------------------|
+| `CONFIG_PATH`     | `./config.yaml`      | Path to the config file above                  |
+| `BIND_ADDR`       | `0.0.0.0:8080`       | Address the HTTP server listens on             |
+| `MODEL_CACHE_DIR` | `./.fastembed_cache` | Where the embedding model is stored            |
+| `RUST_LOG`        | `info`               | Log level (`debug`, `info`, `warn`, ...)       |
 
 Clients send their token as `Authorization: Bearer <token>`.
 
@@ -81,6 +87,9 @@ All variables are checked at startup. The gateway exits with an error if any is 
 |------------|--------------------------|---------------------|
 | `API_HOST` | `http://localhost:8080`  | Backend host only, without the `/api` prefix |
 
+Leave `API_HOST` empty when the UI and the API share an origin, as with the Docker router. In Docker it is read when
+the container starts; with `npm run dev` it is read from the environment.
+
 The UI is read-only. It asks for an API token on first open, keeps it in browser `localStorage`, and shows the
 project that token belongs to.
 
@@ -89,36 +98,41 @@ project that token belongs to.
 ### Option A: Docker (everything at once)
 
 ```bash
+mkdir -p data
 cp config.example.yaml data/config.yaml   # set tokens, databases and project names
 docker compose up --build -d
 ```
 
 * UI: <http://localhost:8080/>
 * API: <http://localhost:8080/api/...>
-* The config and databases live in the mounted volume `./data/`.
+* The config and databases live in the mounted folder `./data/`.
 
+The first build compiles the backend and downloads the embedding model into the image, so it takes a while.
 Stop with `docker compose down`.
 
 ### Option B: local, without Docker
 
+All Rust commands run from the repository root (a Cargo workspace); binaries land in `target/release/`.
+
 **Backend**
 
 ```bash
-cd backend
-CONFIG_PATH=../data/config.yaml BIND_ADDR=127.0.0.1:8080 cargo run --release
+mkdir -p data && cp config.example.yaml data/config.yaml   # then edit it
+CONFIG_PATH=data/config.yaml BIND_ADDR=127.0.0.1:8080 cargo run --release -p whogilty-backend
 ```
 
 Check that it is up:
 
 ```bash
-curl -H "Authorization: Bearer token-for-project-a" "http://127.0.0.1:8080/api/graph"
+curl http://127.0.0.1:8080/health
+curl -H "Authorization: Bearer token-for-project-a" http://127.0.0.1:8080/api/graph
 ```
 
 **Graph UI**
 
 ```bash
 cd ui
-npm ci
+npm install
 API_HOST=http://127.0.0.1:8080 npm run dev     # dev server
 npm run build                                 # static build in ui/dist
 ```
@@ -126,16 +140,15 @@ npm run build                                 # static build in ui/dist
 **MCP Gateway**
 
 ```bash
-cd mcp-gateway
-cargo build --release
+cargo build --release -p whogilty-mcp
 # binary: target/release/whogilty-mcp
 ```
 
 ### Tests
 
 ```bash
-cargo test --workspace
-cd ui && npm test
+cargo test --workspace     # backend tests use a fake embedder, no model download needed
+cd ui && npm test          # TypeScript type check
 ```
 
 ## Connecting an AI agent (local MCP)

@@ -1,0 +1,29 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    volumes:
+      - ./data:/data
+    environment:
+      CONFIG_PATH: /data/config.yaml
+      RUST_LOG: info
+    restart: unless-stopped
+
+  ui:
+    build: ./ui
+    environment:
+      # Empty: the UI calls /api on its own origin (the router).
+      API_HOST: ""
+    restart: unless-stopped
+
+  router:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./docker/router/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+      - ui
+    restart: unless-stopped

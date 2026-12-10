@@ -1,0 +1,9 @@
+# Minimum cosine similarity for contextualize hits. Optional, default 0.35. Applies to all projects.
+similarityThreshold: 0.35
+
+# One entry per API token. The token a client sends selects the project.
+# Relative database paths are resolved against the folder of this config file.
+config:
+  - api_token: "replace-with-a-long-random-token"
+    database: "./project-a.sqlite"
+    projectName: "project-a"

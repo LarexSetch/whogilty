@@ -1,0 +1,7 @@
+/target
+/data/*
+!/data/.gitkeep
+.fastembed_cache/
+node_modules/
+/ui/dist
+.env
