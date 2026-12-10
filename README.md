@@ -32,19 +32,18 @@ One database is one project. A single backend serves several projects: each API 
 
 ## Requirements
 
-* Rust 1.80+ with `cargo`, and a C compiler (SQLite is compiled in). On Debian/Ubuntu: `build-essential`,
-  `pkg-config` and `libssl-dev`.
-* Node.js 20+ and npm (UI only)
-* Docker with the Compose plugin (containerized run)
+* Docker with the Compose plugin (backend, UI and router)
+* Rust 1.80+ with `cargo` on the agent's machine (MCP gateway only)
 
-The embedding model (`multilingual-e5-small`) is built into the backend Docker image. A local run downloads it on first
-start into `MODEL_CACHE_DIR`, which needs network access, about 0.5 GB of disk and a few minutes.
+The embedding model (`multilingual-e5-small`) is built into the backend Docker image, so it needs no download at runtime.
+
+To run the components without Docker, read the sources and the Dockerfiles.
 
 ## Configuration
 
 ### Backend
 
-The backend reads a YAML config file (example: [config.example.yaml](config.example.yaml)). Each entry binds an API
+The backend reads `data/config.yaml` (example: [config.example.yaml](config.example.yaml)). Each entry binds an API
 token to one project and its SQLite database, so the token a client sends selects the project. Several tokens may point
 to the same database if they use the same `projectName`.
 
@@ -60,14 +59,7 @@ config:
     projectName: "project-b"
 ```
 
-A database file is created on first start if it does not exist.
-
-| Variable          | Default              | Description                                    |
-|-------------------|----------------------|------------------------------------------------|
-| `CONFIG_PATH`     | `./config.yaml`      | Path to the config file above                  |
-| `BIND_ADDR`       | `0.0.0.0:8080`       | Address the HTTP server listens on             |
-| `MODEL_CACHE_DIR` | `./.fastembed_cache` | Where the embedding model is stored            |
-| `RUST_LOG`        | `info`               | Log level (`debug`, `info`, `warn`, ...)       |
+A database file is created on first start if it does not exist. Restart the backend after changing the config.
 
 Clients send their token as `Authorization: Bearer <token>`.
 
@@ -87,15 +79,15 @@ All variables are checked at startup. The gateway exits with an error if any is 
 |------------|--------------------------|---------------------|
 | `API_HOST` | `http://localhost:8080`  | Backend host only, without the `/api` prefix |
 
-Leave `API_HOST` empty when the UI and the API share an origin, as with the Docker router. In Docker it is read when
-the container starts; with `npm run dev` it is read from the environment.
+Set it in `docker-compose.yml`. Leave it empty (the default) when the UI and the API share an origin, as with the
+Docker router.
 
 The UI is read-only. It asks for an API token on first open, keeps it in browser `localStorage`, and shows the
 project that token belongs to.
 
 ## Build and run
 
-### Option A: Docker (everything at once)
+### Backend, UI and router (Docker)
 
 ```bash
 mkdir -p data
@@ -110,34 +102,16 @@ docker compose up --build -d
 The first build compiles the backend and downloads the embedding model into the image, so it takes a while.
 Stop with `docker compose down`.
 
-### Option B: local, without Docker
-
-All Rust commands run from the repository root (a Cargo workspace); binaries land in `target/release/`.
-
-**Backend**
-
-```bash
-mkdir -p data && cp config.example.yaml data/config.yaml   # then edit it
-CONFIG_PATH=data/config.yaml BIND_ADDR=127.0.0.1:8080 cargo run --release -p whogilty-backend
-```
-
 Check that it is up:
 
 ```bash
-curl http://127.0.0.1:8080/health
-curl -H "Authorization: Bearer token-for-project-a" http://127.0.0.1:8080/api/graph
+curl http://localhost:8080/health
+curl -H "Authorization: Bearer token-for-project-a" http://localhost:8080/api/graph
 ```
 
-**Graph UI**
+### MCP gateway
 
-```bash
-cd ui
-npm install
-API_HOST=http://127.0.0.1:8080 npm run dev     # dev server
-npm run build                                 # static build in ui/dist
-```
-
-**MCP Gateway**
+The gateway runs on the agent's machine, not in Docker. Build it from the repository root:
 
 ```bash
 cargo build --release -p whogilty-mcp
@@ -145,6 +119,8 @@ cargo build --release -p whogilty-mcp
 ```
 
 ### Tests
+
+For development; the UI check needs Node.js 20+.
 
 ```bash
 cargo test --workspace     # backend tests use a fake embedder, no model download needed
