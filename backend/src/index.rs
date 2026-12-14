@@ -1,4 +1,5 @@
-//! In-memory brute-force cosine search over all units, files and docs of a project.
+//! In-memory brute-force cosine search. A project keeps two indexes: units, files and docs for
+//! contextualize, and skills on their own (see docs/embedding.md).
 
 use rusqlite::Connection;
 
@@ -9,6 +10,7 @@ pub enum Kind {
     Unit,
     File,
     Doc,
+    Skill,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,13 +33,26 @@ pub struct VectorIndex {
 }
 
 impl VectorIndex {
+    /// Units, files and docs: the index searched by contextualize.
     pub fn load(conn: &Connection) -> rusqlite::Result<Self> {
+        Self::load_from(
+            conn,
+            &[
+                (Kind::Unit, "SELECT id, vector FROM units"),
+                (Kind::File, "SELECT id, vector FROM files"),
+                (Kind::Doc, "SELECT id, vector FROM docs"),
+            ],
+        )
+    }
+
+    /// Skills only: the index searched by skill search.
+    pub fn load_skills(conn: &Connection) -> rusqlite::Result<Self> {
+        Self::load_from(conn, &[(Kind::Skill, "SELECT id, vector FROM skills")])
+    }
+
+    fn load_from(conn: &Connection, sources: &[(Kind, &str)]) -> rusqlite::Result<Self> {
         let mut entries = Vec::new();
-        for (kind, sql) in [
-            (Kind::Unit, "SELECT id, vector FROM units"),
-            (Kind::File, "SELECT id, vector FROM files"),
-            (Kind::Doc, "SELECT id, vector FROM docs"),
-        ] {
+        for &(kind, sql) in sources {
             let loaded = rows(conn, sql, [], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
             })?;

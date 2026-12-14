@@ -8,9 +8,12 @@ The graph holds:
 * **Units**: areas of responsibility (`description`, `bound`).
 * **Files**: source files (`responsibility`, `bound`), linked to units with `contains` and to each other with `relatesTo`.
 * **Documents**: docs (`summary`), linked to units with `contains`.
+* **Skills**: reusable ways of doing work in the project (`description`, `explanation`), linked to the units, files
+  and documents that use them.
 
 Every node has an embedding, so agents can search the graph with a natural-language task description
-(English and Russian). The full specification is in [docs/specs.md](docs/specs.md).
+(English and Russian). The full specification is in [docs/specs.md](docs/specs.md); how texts are embedded and
+searched is in [docs/embedding.md](docs/embedding.md).
 
 > **Status:** early development, not yet released.
 
@@ -82,8 +85,12 @@ All variables are checked at startup. The gateway exits with an error if any is 
 Set it in `docker-compose.yml`. Leave it empty (the default) when the UI and the API share an origin, as with the
 Docker router.
 
-The UI is read-only. It asks for an API token on first open, keeps it in browser `localStorage`, and shows the
-project that token belongs to.
+The UI is editable: it changes data through the backend API with the same token. It asks for an API token on first
+open, keeps it in browser `localStorage`, and shows the project that token belongs to. The button in the top right
+corner switches between two pages:
+
+* **Graph**: the responsibility graph (read-only).
+* **Skills**: the list of skills with Add and Delete, and a form to edit a skill's id, description and explanation.
 
 ## Build and run
 
@@ -174,7 +181,11 @@ Most clients accept the same `mcpServers` JSON block:
 |-----------------|----------------------------|---------------------------------------------------------------------------------|
 | `contextualize` | `GET /api/contextualize`   | Before starting a task. Split complex tasks into several smaller queries. |
 | `expand_file`   | `GET /api/expand/file`     | Before modifying an existing file, to see its neighbours and their bounds.      |
-| `mutate_graph`  | `POST /api/mutate`         | After changing the codebase, to keep units, files, docs and relations current.  |
+| `mutate_graph`  | `POST /api/mutate`         | After changing the codebase, to keep units, files, docs, relations and skill links current. |
+| `search_skills` | `GET /api/skill`           | Before starting a task, to find the skills that apply (top 3, or all without a query). |
+| `explain_skill` | `GET /api/skill/{id}`      | When a skill applies to the task, to read how to apply it.                       |
+| `create_skill`  | `PUT /api/skill/{id}`      | When a reusable way of working appears, or a skill must change.                  |
+| `remove_skill`  | `DELETE /api/skill/{id}`   | When a skill is no longer used anywhere.                                         |
 
 ### Suggested agent instructions
 
@@ -182,10 +193,11 @@ Add something like this to your project's `CLAUDE.md` / `AGENTS.md`:
 
 ```markdown
 ## Responsibility graph (whogilty MCP)
-- Before starting a task, call `contextualize` with short descriptions of each part of the task.
+- Before starting a task, call `contextualize` and `search_skills` with short descriptions of each part of the task.
+- When a skill applies, call `explain_skill` and follow it.
 - Before editing an existing file, call `expand_file` for it and respect the `bound` of it and its neighbours.
 - After finishing changes, call `mutate_graph` in one batch: create or update units, files and docs,
-  and add or remove links so the graph matches the code.
+  and add or remove links (including skill links) so the graph matches the code.
 ```
 
 ## License

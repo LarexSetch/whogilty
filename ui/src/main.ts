@@ -2,6 +2,7 @@ import "./style.css";
 
 import { fetchGraph, UnauthorizedError } from "./api";
 import { GraphView } from "./graph";
+import { SkillsView } from "./skills";
 
 const TOKEN_KEY = "whogilty.token";
 
@@ -16,12 +17,28 @@ const statusLabel = $<HTMLSpanElement>("status");
 const filterInput = $<HTMLInputElement>("filter");
 const refreshButton = $<HTMLButtonElement>("refresh");
 const logoutButton = $<HTMLButtonElement>("logout");
+const switchButton = $<HTMLButtonElement>("switch-page");
+const graphPage = $<HTMLElement>("graph-page");
+const skillsPage = $<HTMLElement>("skills-page");
+
+type Page = "graph" | "skills";
+let page: Page = "graph";
 
 const graphView = new GraphView($("cy"), $("details"));
+const skillsView = new SkillsView(() => localStorage.getItem(TOKEN_KEY), handleError);
+
+function handleError(error: unknown): void {
+  if (error instanceof UnauthorizedError) {
+    localStorage.removeItem(TOKEN_KEY);
+    showLogin("The token was rejected. Enter a valid project token.");
+  } else {
+    statusLabel.textContent = `Error: ${(error as Error).message}`;
+  }
+}
 
 function showLogin(message = ""): void {
   view.hidden = true;
-  filterInput.hidden = refreshButton.hidden = logoutButton.hidden = true;
+  filterInput.hidden = refreshButton.hidden = logoutButton.hidden = switchButton.hidden = true;
   projectLabel.textContent = "";
   statusLabel.textContent = "";
   loginError.textContent = message;
@@ -32,7 +49,25 @@ function showLogin(message = ""): void {
 function showView(): void {
   loginForm.hidden = true;
   view.hidden = false;
-  filterInput.hidden = refreshButton.hidden = logoutButton.hidden = false;
+  refreshButton.hidden = logoutButton.hidden = switchButton.hidden = false;
+  showPage(page);
+}
+
+/** Shows one page; the switch button names the other one. The filter only applies to the graph. */
+function showPage(next: Page): void {
+  page = next;
+  graphPage.hidden = page !== "graph";
+  skillsPage.hidden = page !== "skills";
+  filterInput.hidden = page !== "graph";
+  switchButton.textContent = page === "graph" ? "Skills" : "Graph";
+}
+
+async function loadSkills(): Promise<void> {
+  statusLabel.textContent = "Loading…";
+  await skillsView.load();
+  if (statusLabel.textContent === "Loading…") {
+    statusLabel.textContent = `${skillsView.count} skills`;
+  }
 }
 
 async function load(): Promise<void> {
@@ -50,13 +85,9 @@ async function load(): Promise<void> {
     statusLabel.textContent = `${graph.units.length} units · ${fileCount} file links · ${graph.fileRelations.length} relations`;
     graphView.render(graph);
     graphView.highlight(filterInput.value);
+    if (page === "skills") await loadSkills();
   } catch (error) {
-    if (error instanceof UnauthorizedError) {
-      localStorage.removeItem(TOKEN_KEY);
-      showLogin("The token was rejected. Enter a valid project token.");
-    } else {
-      statusLabel.textContent = `Error: ${(error as Error).message}`;
-    }
+    handleError(error);
   }
 }
 
@@ -74,7 +105,17 @@ logoutButton.addEventListener("click", () => {
   showLogin();
 });
 
-refreshButton.addEventListener("click", () => void load());
+refreshButton.addEventListener("click", () => void (page === "graph" ? load() : loadSkills()));
+
+switchButton.addEventListener("click", () => {
+  if (page === "graph") {
+    showPage("skills");
+    void loadSkills();
+  } else {
+    showPage("graph");
+    void load();
+  }
+});
 
 filterInput.addEventListener("input", () => graphView.highlight(filterInput.value));
 

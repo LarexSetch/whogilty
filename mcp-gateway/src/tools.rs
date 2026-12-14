@@ -1,4 +1,4 @@
-//! The three exported tools and their mapping to backend endpoints.
+//! The exported tools and their mapping to backend endpoints.
 
 use serde_json::{json, Value};
 
@@ -19,11 +19,13 @@ const OP_NAMES: &[&str] = &[
     "remove_file",
     "remove_doc",
     "remove_unit",
+    "link_skill",
+    "unlink_skill",
 ];
 
 const MUTATE_DESCRIPTION: &str = "\
 Perform a batch update of the responsibility graph (creating/updating Unit nodes, files, documents, \
-and relations between them). Call after making changes to the codebase.
+relations between them, and links to skills). Call after making changes to the codebase.
 Ops are applied in order. Failed ops are reported in `err` and rolled back; successful ops are saved.
 File and doc ids are paths relative to the project root.
 Op fields:
@@ -38,7 +40,13 @@ Op fields:
 - unlink_file_to_file {sourceFileId, targetFileId}
 - remove_file {id}, remove_doc {id} (also removes their links)
 - remove_unit {id} (also removes its files and docs that no other unit contains)
-Create files and docs before linking them.";
+- link_skill | unlink_skill {skillId, type, targetId | unitOpid}
+  (type: unit, file or doc; targetId: the id of that unit, file or doc; unitOpid only with type unit)
+Removing a unit, file or doc removes only its skill links; the skills are kept.
+Link and unlink ops return no id. unlink of a missing link is not an error.
+Create files and docs before linking them. Create a skill with create_skill before linking it.";
+
+const SKILL_ID_DESCRIPTION: &str = "Skill id: 10 to 200 latin letters, digits and '-'.";
 
 pub fn definitions() -> Value {
     json!([
@@ -96,7 +104,10 @@ their responsibilities (`responsibility`) and boundaries (`bound`). Call before 
                                 "fileId": { "type": "string" },
                                 "docId": { "type": "string" },
                                 "sourceFileId": { "type": "string" },
-                                "targetFileId": { "type": "string" }
+                                "targetFileId": { "type": "string" },
+                                "skillId": { "type": "string" },
+                                "type": { "type": "string", "enum": ["unit", "file", "doc"] },
+                                "targetId": { "type": "string" }
                             },
                             "required": ["opid", "op"]
                         }
@@ -105,6 +116,60 @@ their responsibilities (`responsibility`) and boundaries (`bound`). Call before 
                 "required": ["ops"]
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false }
+        },
+        {
+            "name": "search_skills",
+            "title": "Search skills",
+            "description": "Find the skills (reusable ways of doing work in this project) relevant to a task: the top 3 \
+by meaning of the query. Without a query, list all skills. Call before starting work on a task, next to contextualize.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Short description of the task. Omit to list all skills." }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "explain_skill",
+            "title": "Explain a skill",
+            "description": "Get the full explanation of a skill: when it is needed and how to apply it. Call when a skill \
+returned by search_skills, contextualize or expand_file applies to the current task.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "description": SKILL_ID_DESCRIPTION } },
+                "required": ["id"]
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "create_skill",
+            "title": "Create or replace a skill",
+            "description": "Create a skill, or replace the description and explanation of an existing one (its links are \
+kept). All fields are required and must not be empty. Call when a reusable way of doing work appears in the project, \
+or an existing skill must change. Link it to units, files or docs with mutate_graph (link_skill).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": SKILL_ID_DESCRIPTION },
+                    "description": { "type": "string", "description": "Short info about the skill; used for search." },
+                    "explanation": { "type": "string", "description": "Detailed info: when the skill is needed and how to apply it." }
+                },
+                "required": ["id", "description", "explanation"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true }
+        },
+        {
+            "name": "remove_skill",
+            "title": "Remove a skill",
+            "description": "Remove a skill with all its links; the linked units, files and docs are kept. Call when a skill \
+is no longer used anywhere in the project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "description": SKILL_ID_DESCRIPTION } },
+                "required": ["id"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true }
         }
     ])
 }
@@ -133,9 +198,49 @@ pub async fn call(backend: &Backend, params: &Value) -> Result<Value, (i64, Stri
             }
             _ => return Ok(tool_error("argument 'ops' must be a non-empty array".to_owned())),
         },
+        "search_skills" => {
+            let query = args.get("query").and_then(Value::as_str).map(str::trim).filter(|q| !q.is_empty());
+            match query {
+                Some(query) => backend.get("/api/skill", &[("query", query)]).await,
+                None => backend.get("/api/skill", &[]).await,
+            }
+        }
+        "explain_skill" => match string_arg(&args, "id") {
+            Ok(id) => backend.get(&skill_path(id), &[]).await,
+            Err(msg) => return Ok(tool_error(msg)),
+        },
+        "create_skill" => {
+            let id = match string_arg(&args, "id") {
+                Ok(id) => id,
+                Err(msg) => return Ok(tool_error(msg)),
+            };
+            // Passed through as given: the backend reports empty fields (422) as a readable error.
+            let body = json!({
+                "description": args.get("description").cloned().unwrap_or(Value::Null),
+                "explanation": args.get("explanation").cloned().unwrap_or(Value::Null),
+            });
+            return Ok(tool_result(backend.put(&skill_path(id), &body).await, &format!("Skill '{id}' saved.")));
+        }
+        "remove_skill" => match string_arg(&args, "id") {
+            Ok(id) => return Ok(tool_result(backend.delete(&skill_path(id)).await, &format!("Skill '{id}' removed."))),
+            Err(msg) => return Ok(tool_error(msg)),
+        },
         _ => return Err((INVALID_PARAMS, format!("unknown tool: {name}"))),
     };
-    Ok(tool_result(reply))
+    Ok(tool_result(reply, "Done."))
+}
+
+/// `/api/skill/{id}` with the id percent-encoded, so any input stays one path segment.
+fn skill_path(id: &str) -> String {
+    let mut path = String::from("/api/skill/");
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            path.push(byte as char);
+        } else {
+            path.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    path
 }
 
 fn string_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -146,9 +251,11 @@ fn string_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("argument '{name}' must be a non-empty string"))
 }
 
-fn tool_result(reply: Result<Reply, String>) -> Value {
+/// `no_content` is the text for a 204 reply, which has no body.
+fn tool_result(reply: Result<Reply, String>, no_content: &str) -> Value {
     match reply {
         Ok(Reply { status: 200, body }) => text_result(pretty(&body), false),
+        Ok(Reply { status: 204, .. }) => text_result(no_content.to_owned(), false),
         Ok(Reply { status: 206, body }) => text_result(
             format!(
                 "Some operations failed (see \"err\"); the successful ones were saved.\n{}",
@@ -173,5 +280,40 @@ fn pretty(body: &Value) -> String {
     match body {
         Value::String(s) => s.clone(),
         other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skill_path_encodes_everything_but_unreserved() {
+        assert_eq!(skill_path("error-handling"), "/api/skill/error-handling");
+        assert_eq!(skill_path("a/b c"), "/api/skill/a%2Fb%20c");
+        assert_eq!(skill_path("я"), "/api/skill/%D1%8F");
+    }
+
+    #[test]
+    fn no_content_is_success() {
+        let result = tool_result(Ok(Reply { status: 204, body: Value::String(String::new()) }), "Saved.");
+        assert_eq!(result["isError"], false);
+        assert_eq!(result["content"][0]["text"], "Saved.");
+        let result = tool_result(Ok(Reply { status: 422, body: json!({"error": "x"}) }), "Saved.");
+        assert_eq!(result["isError"], true);
+    }
+
+    #[test]
+    fn every_tool_is_listed() {
+        let names: Vec<String> = definitions()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["contextualize", "expand_file", "mutate_graph", "search_skills", "explain_skill", "create_skill", "remove_skill"]
+        );
     }
 }

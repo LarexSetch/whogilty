@@ -15,6 +15,7 @@
       <span id="status" class="muted" role="status"></span>
       <button id="refresh" type="button" hidden>Refresh</button>
       <button id="logout" type="button" hidden>Change token</button>
+      <button id="switch-page" type="button" class="primary" hidden>Skills</button>
     </header>
 
     <main>
@@ -27,17 +28,52 @@
       </form>
 
       <div id="view" hidden>
-        <div id="cy"></div>
-        <aside id="details">
-          <p class="muted">Select a node to see its details.</p>
-        </aside>
-        <div class="legend">
-          <span><i class="dot unit"></i>Unit</span>
-          <span><i class="dot file"></i>File</span>
-          <span><i class="dot related"></i>File reached by relation</span>
-          <span><i class="dot unlinked"></i>Unlinked file / doc</span>
-          <span><i class="dot doc"></i>Doc</span>
-        </div>
+        <section id="graph-page" class="page">
+          <div id="cy"></div>
+          <aside id="details">
+            <p class="muted">Select a node to see its details.</p>
+          </aside>
+          <div class="legend">
+            <span><i class="dot unit"></i>Unit</span>
+            <span><i class="dot file"></i>File</span>
+            <span><i class="dot related"></i>File reached by relation</span>
+            <span><i class="dot unlinked"></i>Unlinked file / doc</span>
+            <span><i class="dot doc"></i>Doc</span>
+          </div>
+        </section>
+
+        <section id="skills-page" class="page" hidden>
+          <aside class="skills-sidebar">
+            <div class="skills-sidebar-head">
+              <strong>Skills</strong>
+              <button id="skill-add" type="button">Add</button>
+            </div>
+            <ul id="skill-list" class="skill-list"></ul>
+            <p id="skill-empty" class="muted" hidden>No skills yet.</p>
+          </aside>
+
+          <form id="skill-form" class="skill-form" novalidate hidden>
+            <h2 id="skill-form-title">New skill</h2>
+            <label>
+              <span class="label">Id</span>
+              <input id="skill-id" type="text" maxlength="200" autocomplete="off" required />
+              <span class="hint muted">10–200 characters: latin letters, digits and "-".</span>
+            </label>
+            <label>
+              <span class="label">Description</span>
+              <input id="skill-description" type="text" autocomplete="off" required />
+            </label>
+            <label class="grow">
+              <span class="label">Explanation</span>
+              <textarea id="skill-explanation" required></textarea>
+            </label>
+            <div class="skill-form-actions">
+              <button id="skill-save" type="submit" class="primary" disabled>Save</button>
+              <span id="skill-message" role="status"></span>
+            </div>
+          </form>
+          <p id="skill-placeholder" class="skill-placeholder muted">Select a skill or add a new one.</p>
+        </section>
       </div>
     </main>
 

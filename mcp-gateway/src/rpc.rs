@@ -11,10 +11,12 @@ const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", 
 
 const INSTRUCTIONS: &str = "\
 Whogilty stores the responsibility graph of this codebase: units (areas of responsibility), \
-files and docs, with each file's responsibility and bound (what it must not do).
-- Before starting a task, call contextualize. Split complex tasks into several smaller queries.
+files and docs, with each file's responsibility and bound (what it must not do), and skills: reusable ways of doing work in this project.
+- Before starting a task, call contextualize and search_skills. Split complex tasks into several smaller queries.
+- When a skill applies to the task, call explain_skill and follow it.
 - Before modifying an existing file, call expand_file and respect the bounds of it and its neighbors.
-- After changing the codebase, call mutate_graph once with all updates, so the graph matches the code.";
+- After changing the codebase, call mutate_graph once with all updates, so the graph matches the code.
+- Record a new reusable way of working with create_skill, then link it with mutate_graph.";
 
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;

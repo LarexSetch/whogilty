@@ -1,10 +1,10 @@
-//! HTTP API: token auth (the token selects the project) and the four endpoints.
+//! HTTP API: token auth (the token selects the project), graph endpoints and skill endpoints.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -19,8 +19,9 @@ use crate::config::Config;
 use crate::embed::Embedder;
 use crate::mutate::MutateOutcome;
 use crate::project::Project;
-use crate::query::{Graph, Neighbor};
-use crate::store::{normalize_path, UnitView};
+use crate::query::{ContextUnit, Graph, Neighbor};
+use crate::skill::{Skill, SkillError};
+use crate::store::{normalize_path, SkillRef};
 
 pub struct AppState {
     tokens: Vec<(String, Arc<Project>)>,
@@ -79,10 +80,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/expand/file", get(expand_file))
         .route("/api/mutate", post(mutate))
         .route("/api/graph", get(graph))
+        .route("/api/skill", get(search_skills))
+        .route("/api/skill/{id}", get(get_skill).put(put_skill).delete(delete_skill))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     let cors = CorsLayer::new()
         .allow_origin(Any)
-        .allow_methods([Method::GET, Method::POST])
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
     Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -121,7 +124,7 @@ async fn contextualize(
     State(state): State<Arc<AppState>>,
     Extension(project): Extension<Arc<Project>>,
     Query(params): Query<ContextualizeParams>,
-) -> Result<Json<Items<UnitView>>, ApiError> {
+) -> Result<Json<Items<ContextUnit>>, ApiError> {
     let text = params.query.trim().to_owned();
     if text.is_empty() {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "query must not be empty"));
@@ -168,6 +171,76 @@ async fn mutate(
 
 async fn graph(Extension(project): Extension<Arc<Project>>) -> Result<Json<Graph>, ApiError> {
     Ok(Json(blocking(move || project.graph()).await?))
+}
+
+#[derive(Deserialize)]
+struct SkillSearchParams {
+    query: Option<String>,
+}
+
+async fn search_skills(
+    State(state): State<Arc<AppState>>,
+    Extension(project): Extension<Arc<Project>>,
+    Query(params): Query<SkillSearchParams>,
+) -> Result<Json<Items<SkillRef>>, ApiError> {
+    let items = blocking(move || {
+        project.search_skills(state.embedder.as_ref(), params.query.as_deref(), state.threshold)
+    })
+    .await?;
+    Ok(Json(Items { items }))
+}
+
+async fn get_skill(
+    Extension(project): Extension<Arc<Project>>,
+    Path(id): Path<String>,
+) -> Result<Json<Skill>, ApiError> {
+    let lookup = id.clone();
+    blocking(move || project.get_skill(&lookup))
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("skill '{id}' not found")))
+}
+
+/// Fields are optional here so that a missing one is reported as 422 by our own check.
+#[derive(Deserialize)]
+struct PutSkillBody {
+    description: Option<String>,
+    explanation: Option<String>,
+}
+
+async fn put_skill(
+    State(state): State<Arc<AppState>>,
+    Extension(project): Extension<Arc<Project>>,
+    Path(id): Path<String>,
+    Json(body): Json<PutSkillBody>,
+) -> Result<StatusCode, ApiError> {
+    // All or nothing: check everything before writing; the id is checked first.
+    crate::skill::validate_id(&id).map_err(skill_error)?;
+    crate::skill::validate_fields(body.description.as_deref(), body.explanation.as_deref()).map_err(skill_error)?;
+    let (description, explanation) = (body.description.unwrap_or_default(), body.explanation.unwrap_or_default());
+    tokio::task::spawn_blocking(move || {
+        project.put_skill(state.embedder.as_ref(), &id, &description, &explanation)
+    })
+    .await
+    .map_err(|e| ApiError::internal(anyhow::anyhow!("worker task failed: {e}")))?
+    .map_err(skill_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_skill(
+    Extension(project): Extension<Arc<Project>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    blocking(move || project.delete_skill(&id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn skill_error(err: SkillError) -> ApiError {
+    match err {
+        SkillError::InvalidId(msg) => ApiError::new(StatusCode::BAD_REQUEST, msg),
+        SkillError::InvalidFields(msg) => ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, msg),
+        SkillError::Other(err) => ApiError::internal(err),
+    }
 }
 
 /// Runs database and embedding work off the async runtime.

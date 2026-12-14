@@ -7,4 +7,5 @@ pub mod index;
 pub mod mutate;
 pub mod project;
 pub mod query;
+pub mod skill;
 pub mod store;

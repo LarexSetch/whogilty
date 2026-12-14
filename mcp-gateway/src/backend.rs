@@ -44,6 +44,14 @@ impl Backend {
         self.send(self.client.post(self.url(path)).json(body)).await
     }
 
+    pub async fn put(&self, path: &str, body: &Value) -> Result<Reply, String> {
+        self.send(self.client.put(self.url(path)).json(body)).await
+    }
+
+    pub async fn delete(&self, path: &str) -> Result<Reply, String> {
+        self.send(self.client.delete(self.url(path))).await
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base, path)
     }
@@ -63,6 +71,7 @@ impl Backend {
             .text()
             .await
             .map_err(|e| format!("reading backend response failed: {e}"))?;
+        // An empty body (204) becomes an empty string.
         let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
         Ok(Reply { status, body })
     }

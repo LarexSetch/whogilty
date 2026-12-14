@@ -1,27 +1,12 @@
 //! End-to-end tests of mutate, contextualize, expand and graph against an in-memory database.
 //! A bag-of-words embedder stands in for the real model.
 
+mod common;
+
+use common::WordEmbedder;
 use serde_json::{json, Value};
-use whogilty_backend::embed::Embedder;
 use whogilty_backend::project::Project;
 use whogilty_backend::query::Direction;
-
-struct WordEmbedder;
-
-impl Embedder for WordEmbedder {
-    fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
-        let mut v = vec![0.0f32; 256];
-        for word in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
-            let word = word.to_lowercase();
-            if word == "passage" || word == "query" {
-                continue;
-            }
-            let hash = word.bytes().fold(2_166_136_261u32, |h, b| (h ^ b as u32).wrapping_mul(16_777_619));
-            v[(hash % 256) as usize] += 1.0;
-        }
-        Ok(v)
-    }
-}
 
 fn ops(value: Value) -> Vec<Value> {
     value.as_array().unwrap().clone()
@@ -48,7 +33,7 @@ fn seeded() -> (Project, String, String) {
         )
         .unwrap();
     assert!(outcome.err.is_empty(), "{:?}", outcome.err);
-    let unit = |opid: &str| outcome.ok.iter().find(|o| o.opid == opid).unwrap().id.clone();
+    let unit = |opid: &str| outcome.ok.iter().find(|o| o.opid == opid).unwrap().id.clone().unwrap();
     let (payments, login) = (unit("u1"), unit("u2"));
     (project, payments, login)
 }
@@ -68,8 +53,8 @@ fn mutate_reports_partial_failures_and_keeps_successes() {
             ])),
         )
         .unwrap();
-    let ok: Vec<_> = outcome.ok.iter().map(|o| (o.opid.as_str(), o.id.as_str())).collect();
-    assert_eq!(ok, vec![("f", "a.rs"), ("4", "README.md")]);
+    let ok: Vec<_> = outcome.ok.iter().map(|o| (o.opid.as_str(), o.id.as_deref())).collect();
+    assert_eq!(ok, vec![("f", Some("a.rs")), ("4", Some("README.md"))]);
     let failed: Vec<_> = outcome.err.iter().map(|e| e.opid.as_str()).collect();
     assert_eq!(failed, vec!["bad1", "bad2", "bad3"]);
 
@@ -101,10 +86,10 @@ fn contextualize_reaches_units_through_relations() {
     let units = project.contextualize(&WordEmbedder, "invoice pdf", 0.1).unwrap();
     assert_eq!(units[0].id, payments);
     // The unit is returned with all of its files; invoice.rs is in no unit, so it is not listed.
-    assert_eq!(units[0].files.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), vec!["src/pay.rs"]);
+    assert_eq!(units[0].files.iter().map(|f| f.file.id.as_str()).collect::<Vec<_>>(), vec!["src/pay.rs"]);
 
     let units = project.contextualize(&WordEmbedder, "password hashing", 0.1).unwrap();
-    assert_eq!(units[0].files[0].id, "src/auth.rs");
+    assert_eq!(units[0].files[0].file.id, "src/auth.rs");
 }
 
 #[test]
@@ -175,7 +160,9 @@ fn remove_unit_keeps_files_of_other_units() {
         )
         .unwrap();
     assert!(outcome.err.is_empty(), "{:?}", outcome.err);
-    let unit_a = outcome.ok.iter().find(|o| o.opid == "a").unwrap().id.clone();
+    let unit_a = outcome.ok.iter().find(|o| o.opid == "a").unwrap().id.clone().unwrap();
+    let links: Vec<_> = outcome.ok.iter().filter(|o| o.id.is_none()).collect();
+    assert_eq!(links.len(), 5, "link ops report no id");
 
     let removed = project
         .mutate(&WordEmbedder, &ops(json!([{"op": "remove_unit", "id": unit_a}])))

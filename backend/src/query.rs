@@ -7,8 +7,8 @@ use serde::Serialize;
 
 use crate::index::{Hit, Kind};
 use crate::store::{
-    self, doc_row, file_row, file_neighbors, rows, units_containing_doc, units_containing_file,
-    DocInfo, FileInfo, Table, UnitView,
+    self, doc_row, file_row, file_neighbors, rows, skill_ref_row, skills_of, units_containing_doc,
+    units_containing_file, DocInfo, FileInfo, SkillRef, SkillTarget, Table, UnitView,
 };
 
 /// Score multiplier for a unit reached through one `relatesTo` hop.
@@ -45,6 +45,8 @@ pub fn rank_units(conn: &Connection, hits: &[Hit]) -> rusqlite::Result<Vec<(Stri
                     }
                 }
             }
+            // Skills live in their own index and never reach contextualize.
+            Kind::Skill => {}
         }
     }
     let mut ranked: Vec<(String, f32)> = best.into_iter().collect();
@@ -52,15 +54,57 @@ pub fn rank_units(conn: &Connection, hits: &[Hit]) -> rusqlite::Result<Vec<(Stri
     Ok(ranked)
 }
 
-/// The `limit` best units for the hits, each with all of its files and docs.
-pub fn units_for_hits(conn: &Connection, hits: &[Hit], limit: usize) -> rusqlite::Result<Vec<UnitView>> {
+/// A file in a contextualize unit, with the skills the file itself uses.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContextFile {
+    #[serde(flatten)]
+    pub file: FileInfo,
+    pub skills: Vec<SkillRef>,
+}
+
+/// A doc in a contextualize unit, with the skills the doc itself uses.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContextDoc {
+    #[serde(flatten)]
+    pub doc: DocInfo,
+    pub skills: Vec<SkillRef>,
+}
+
+/// A contextualize result: the unit with its own skills, and all its files and docs.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContextUnit {
+    pub id: String,
+    pub description: String,
+    pub bound: String,
+    pub skills: Vec<SkillRef>,
+    pub docs: Vec<ContextDoc>,
+    pub files: Vec<ContextFile>,
+}
+
+/// The `limit` best units for the hits, each with all of its files and docs and their skills.
+pub fn units_for_hits(conn: &Connection, hits: &[Hit], limit: usize) -> rusqlite::Result<Vec<ContextUnit>> {
     let mut out = Vec::new();
     for (id, _score) in rank_units(conn, hits)?.into_iter().take(limit) {
         if let Some(unit) = store::load_unit_view(conn, &id)? {
-            out.push(unit);
+            out.push(with_skills(conn, unit)?);
         }
     }
     Ok(out)
+}
+
+fn with_skills(conn: &Connection, unit: UnitView) -> rusqlite::Result<ContextUnit> {
+    let skills = skills_of(conn, SkillTarget::Unit, &unit.id)?;
+    let mut docs = Vec::with_capacity(unit.docs.len());
+    for doc in unit.docs {
+        let skills = skills_of(conn, SkillTarget::Doc, &doc.id)?;
+        docs.push(ContextDoc { doc, skills });
+    }
+    let mut files = Vec::with_capacity(unit.files.len());
+    for file in unit.files {
+        let skills = skills_of(conn, SkillTarget::File, &file.id)?;
+        files.push(ContextFile { file, skills });
+    }
+    Ok(ContextUnit { id: unit.id, description: unit.description, bound: unit.bound, skills, docs, files })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -79,6 +123,8 @@ pub struct Neighbor {
     pub bound: String,
     pub linked_summary: String,
     pub direction: Direction,
+    /// Skills the neighbor file uses.
+    pub skills: Vec<SkillRef>,
 }
 
 /// Files related to `id` in both directions. `None` if the file does not exist.
@@ -102,6 +148,9 @@ pub fn expand_file(conn: &Connection, id: &str) -> rusqlite::Result<Option<Vec<N
         [id],
         |r| neighbor_row(r, Direction::In),
     )?);
+    for item in &mut items {
+        item.skills = skills_of(conn, SkillTarget::File, &item.id)?;
+    }
     Ok(Some(items))
 }
 
@@ -112,6 +161,7 @@ fn neighbor_row(r: &rusqlite::Row<'_>, direction: Direction) -> rusqlite::Result
         bound: r.get(2)?,
         linked_summary: r.get(3)?,
         direction,
+        skills: Vec::new(),
     })
 }
 
@@ -121,6 +171,16 @@ pub struct Relation {
     pub source_file_id: String,
     pub target_file_id: String,
     pub summary: String,
+}
+
+/// A `SkillUsed` edge: `target_id` is the id of the unit, file or doc of kind `type`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRelation {
+    #[serde(rename = "type")]
+    pub target: SkillTarget,
+    pub skill_id: String,
+    pub target_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -135,6 +195,11 @@ pub struct Graph {
     pub unlinked_files: Vec<FileInfo>,
     /// Docs no unit contains.
     pub unlinked_docs: Vec<DocInfo>,
+    /// Skills with at least one link.
+    pub skills: Vec<SkillRef>,
+    pub skill_relations: Vec<SkillRelation>,
+    /// Skills with no links.
+    pub unlinked_skills: Vec<SkillRef>,
 }
 
 pub fn graph(conn: &Connection, project: &str) -> rusqlite::Result<Graph> {
@@ -226,6 +291,20 @@ pub fn graph(conn: &Connection, project: &str) -> rusqlite::Result<Graph> {
         doc_row,
     )?;
 
+    let mut skill_relations = Vec::new();
+    for target in SkillTarget::ALL {
+        let (table, column) = target.link_table();
+        let sql = format!("SELECT skill_id, {column} FROM {table} ORDER BY skill_id, {column}");
+        skill_relations.extend(rows(conn, &sql, [], |r| {
+            Ok(SkillRelation { target, skill_id: r.get(0)?, target_id: r.get(1)? })
+        })?);
+    }
+    let linked: HashSet<&str> = skill_relations.iter().map(|r| r.skill_id.as_str()).collect();
+    let (skills, unlinked_skills): (Vec<SkillRef>, Vec<SkillRef>) =
+        rows(conn, "SELECT id, description FROM skills ORDER BY id", [], skill_ref_row)?
+            .into_iter()
+            .partition(|s| linked.contains(s.id.as_str()));
+
     Ok(Graph {
         project: project.to_owned(),
         units,
@@ -233,5 +312,8 @@ pub fn graph(conn: &Connection, project: &str) -> rusqlite::Result<Graph> {
         file_relations,
         unlinked_files,
         unlinked_docs,
+        skills,
+        skill_relations,
+        unlinked_skills,
     })
 }

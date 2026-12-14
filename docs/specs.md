@@ -8,6 +8,8 @@ Example 2: A task is assigned to modify existing functionality; in order to edit
 
 Example 3: Changes have been made to the system, and it is necessary to update the duties and responsibilities of classes: a request is sent to the server, and the update is recorded according to a predefined structure.
 
+Example 4: An AI agent starts a task and needs to know how this project expects such work to be done (conventions, recipes, checklists). It searches the stored skills, reads the explanation of the relevant ones, and sees which units, files and documents use them.
+
 # Storage Structure
 
 ## Vertices
@@ -41,6 +43,20 @@ Document
   vector: float[]
 ```
 
+### Skill
+
+A reusable way of doing work in the project: a convention, a recipe or a checklist. A skill can be used by units, files and documents, or exist on its own for tasks in general. Skills belong to one project, like all other data.
+
+```
+Skill
+  id: string - defined by the client; latin letters, digits and "-" only, 10 to 200 characters (^[A-Za-z0-9-]{10,200}$)
+  description: string - short info about the skill; non-empty
+  explanation: string - detailed info: when the skill is needed and how to apply it; non-empty
+  vector: float[] - embedding of the description only
+```
+
+How vectors are computed for every vertex is defined in [embedding.md](embedding.md).
+
 ## Edges
 
 ### File Relations
@@ -56,11 +72,22 @@ relatesTo
 contains
 ```
 
+### Skill Usage
+
+Links a Unit, File or Document to a Skill it uses.
+
+```
+SkillUsed
+  type: unit | file | doc - kind of the vertex that uses the skill
+```
+
+Removing a unit, file or document removes only its `SkillUsed` edges: the skills are kept. A skill without edges is listed in `unlinkedSkills`.
+
 # Operations
 
 ## Retrieving Context
 
-1. Performs an in-memory brute-force cosine similarity search on the `vector` field across all `Unit`, `File`, and `Document` elements, taking the **top 15** raw hits whose similarity is at least `similarityThreshold` (global config value, default `0.35`).
+1. Performs an in-memory brute-force cosine similarity search (see [embedding.md](embedding.md)) on the `vector` field across all `Unit`, `File`, and `Document` elements (skills do not take part), taking the **top 15** raw hits whose similarity is at least `similarityThreshold` (global config value, default `0.35`).
 2. Then, based on the selected data, aggregation into Units takes place:
    1. Traverses relations up to the Unit (max depth: 2), following `relatesTo` edges in **both directions** (incoming and outgoing).
    2. Each hit assigns a candidate score to the reached Unit: `raw_score * 1.0` for direct hits (the Unit itself or its directly contained File/Document) and `raw_score * 0.8` for 2-hop hits (via `relatesTo`).
@@ -73,15 +100,18 @@ contains
 {
   "items": [{
     id, description, bound,
-    docs: [{id,summary}]
-    files: [{id, responsibility, bound}]
+    skills: [{id,description}] - skills used by the unit itself
+    docs: [{id,summary,skills:[{id,description}]}]
+    files: [{id, responsibility, bound, skills:[{id,description}]}]
   }]
 }
 ```
 
+Every `skills` field lists only the skills linked to that unit, file or document, not the skills of its contents.
+
 ## Graph Mutation
 
-For operations creating and updating nodes, documents, or files, a vector is calculated based on the provided data; if there are multiple text fields, they are simply concatenated and the vector is calculated from the resulting string. 
+For operations creating and updating nodes, documents, or files, a vector is calculated from the provided data as defined in [embedding.md](embedding.md).
 
 ```
 >>> POST /api/mutate
@@ -93,10 +123,11 @@ For operations creating and updating nodes, documents, or files, a vector is cal
   }]
 }
 <<< 200
-{   ops: [{opid,id}] }
+{   ops: [{opid,id?}] }
 <<< 206
-{ ops: [{opid,id}], err:[{opid,msg}]}
+{ ops: [{opid,id?}], err:[{opid,msg}]}
 -----
+id - the id of the created, updated, replaced or removed vertex; link* and unlink* ops return no id
 
 ### ops Structures 
 create_unit - {description,bound}
@@ -107,10 +138,13 @@ link_file_to_unit|unlink_file_to_unit - {unitId?,unitOpid?,fileId} - unitOpid if
 link_doc_to_unit|unlink_doc_to_unit - {unitId?,unitOpid?,docId} - unitOpid if unitId unknown
 link_file_to_file - {sourceFileId,targetFileId,summary} - replace or create
 unlink_file_to_file - {sourceFileId,targetFileId}
-remove_file - {id} - also removes all its edges: contains and relatesTo (both directions)
-remove_doc - {id} - also removes its contains edges
-remove_unit - {id} - remove unit and related docs and files and keep only files or docs which contains in another unit. Removed files lose all their relatesTo edges (both directions), as in remove_file.
+link_skill|unlink_skill - {skillId,type,targetId?,unitOpid?} - type is unit|file|doc; targetId is the id of the unit, file or doc; unitOpid (only with type unit) if the unit id is unknown
+remove_file - {id} - also removes all its edges: contains, relatesTo (both directions) and SkillUsed
+remove_doc - {id} - also removes its contains and SkillUsed edges
+remove_unit - {id} - remove unit and related docs and files and keep only files or docs which contains in another unit. Removed files lose all their relatesTo edges (both directions), as in remove_file. Removed units, files and docs lose their SkillUsed edges.
 ```
+
+`link_skill` fails if the skill or the target does not exist; linking an existing pair again changes nothing. `unlink_skill` of a link that does not exist changes nothing and does not fail. Ops never create or remove skills: that is done only through the skill endpoints below, and no op removes a skill.
 
 ## Node Expansion
 
@@ -119,7 +153,8 @@ Allows retrieving information on a file to understand what it is connected to (t
 ```
 >>> GET /api/expand/file?id={fileId} <<< 200 {
   "items": [{
-    id, responsibility, bound, linked_summary, direction<in|out>
+    id, responsibility, bound, linked_summary, direction<in|out>,
+    skills: [{id,description}] - skills used by this file
   }]
 }
 ```
@@ -140,7 +175,57 @@ Retrieving all relations in the system
   "fileRelations": [{sourceFileId,targetFileId,summary}]
   "unlinkedFiles": [{id, responsibility, bound}] - reach no unit at all
   "unlinkedDocs": [{id,summary}] - reach no unit all
+  "skills": [{id,description}] - skills with at least one SkillUsed edge
+  "skillRelations": [{type,skillId,targetId}] - type is unit|file|doc, targetId is the id of that vertex
+  "unlinkedSkills": [{id,description}] - skills with no SkillUsed edges
 }
+```
+
+## Skills
+
+Skills are created, replaced and removed only through these endpoints. Links to units, files and documents are changed through Graph Mutation (`link_skill`, `unlink_skill`).
+
+### Searching Skills
+
+```
+>>> GET /api/skill?query=<string|null> <<< 200
+{
+  "items": [{id,description}]
+}
+```
+
+* Without `query`: all skills of the project, sorted by id.
+* With `query`: the **top 3** skills by cosine similarity whose similarity is at least `similarityThreshold`, best first (see [embedding.md](embedding.md)).
+
+### Skill Explanation
+
+```
+>>> GET /api/skill/{id} <<< 200
+{id,description,explanation}
+<<< 404 - unknown id
+```
+
+### Creating or Replacing a Skill
+
+The client defines the id. If the skill exists, its description and explanation are replaced and the vector is recomputed; its `SkillUsed` edges are kept.
+
+```
+>>> PUT /api/skill/{id}
+{description,explanation}
+<<< 204
+<<< 400 - id does not match ^[A-Za-z0-9-]{10,200}$
+<<< 422 - description or explanation is missing or empty
+```
+
+All or nothing: the skill is saved only when every field is valid; otherwise nothing changes.
+
+### Removing a Skill
+
+Removes the skill and all its `SkillUsed` edges. The linked units, files and documents are kept. An unknown id also returns 204: the skill does not exist afterwards either way.
+
+```
+>>> DELETE /api/skill/{id}
+<<< 204
 ```
 
 # Architecture
@@ -177,7 +262,7 @@ CONFIG_PATH=./config.yaml
 ```
 
 ```yaml
-similarityThreshold: float # optional, default 0.35; minimum cosine similarity for contextualize hits, shared by all projects
+similarityThreshold: float # optional, default 0.35; minimum cosine similarity for contextualize and skill search hits, shared by all projects
 config:
   - api_token: string
     database: string # database absolute or relative path *.sqlite 
@@ -204,13 +289,21 @@ REQUEST_TIMEOUT=
 
 * contextualize (`GET /api/contextualize`) - find responsibility nodes (Unit), related files, and documents based on a semantic description of the task. Call before starting work on a task. For complex multi-part tasks, split the query into several smaller calls
 * expand_file (`GET /api/expand/file`) - get all neighboring files connected via relatesTo (incoming and outgoing dependencies), their responsibilities (`responsibility`) and boundaries (`bound`). Call before modifying an existing file. 
-* mutate_graph (`POST /api/mutate`) - perform an batch update of the responsibility graph (creating/updating Unit nodes, files, documents, and relations between them). Call after making changes to the codebase
+* mutate_graph (`POST /api/mutate`) - perform an batch update of the responsibility graph (creating/updating Unit nodes, files, documents, relations between them, and links to skills). Call after making changes to the codebase. A skill must be created with create_skill before it is linked
+* search_skills (`GET /api/skill?query=<string|null>`) - find the skills relevant to a task (top 3), or list all skills when called without a query. Call before starting work on a task, next to contextualize
+* explain_skill (`GET /api/skill/{id}`) - get the full explanation of a skill. Call when a skill returned by search_skills, contextualize or expand_file applies to the current task
+* create_skill (`PUT /api/skill/{id}`) - create a skill, or replace the description and explanation of an existing one; input {id,description,explanation}. Call when a reusable way of doing work appears in the project, or an existing skill must change
+* remove_skill (`DELETE /api/skill/{id}`) - remove a skill with all its links. Call when a skill is no longer used anywhere in the project
 
 ## Graph UI Requirements
 
 * Implements rendering of the graphical interface using the provided token (which is saved in the browser for sharing between sessions)
-* Displays the graph of relations between elements while attempting to arrange all objects with minimal crossings
-* UI is read-only
+* UI is editable: it may change data through the Backend API with the same token
+* A button in the top right corner switches between two pages: Graph and Skills
+* Graph page: displays the graph of relations between elements while attempting to arrange all objects with minimal crossings. Skills are not shown here
+* Skills page is split into two parts. Skills are shown only on this page:
+  * Sidebar: the list of all skills, an Add button, and a Delete button on each skill (`DELETE /api/skill/{id}`)
+  * Editing: a form with 3 fields (id, description, explanation) for the skill selected in the sidebar, or for a new one after Add; saving sends `PUT /api/skill/{id}`. The id field is editable only for a new skill. All three fields are required: Save is refused while any field is empty or the id does not match the id format, and a 400 or 422 from the backend is shown next to the form without changing the saved skill
 
 ## Configuration
 

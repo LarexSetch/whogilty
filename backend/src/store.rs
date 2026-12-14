@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Result};
 use rusqlite::{Connection, OptionalExtension, Params, Row};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS units (
@@ -45,7 +45,31 @@ CREATE TABLE IF NOT EXISTS file_relations (
     CHECK (source_id <> target_id)
 );
 CREATE INDEX IF NOT EXISTS file_relations_by_target ON file_relations(target_id);
-PRAGMA user_version = 1;
+CREATE TABLE IF NOT EXISTS skills (
+    id          TEXT PRIMARY KEY,
+    description TEXT NOT NULL,
+    explanation TEXT NOT NULL,
+    vector      BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS unit_skills (
+    skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+    unit_id  TEXT NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+    PRIMARY KEY (skill_id, unit_id)
+);
+CREATE INDEX IF NOT EXISTS unit_skills_by_unit ON unit_skills(unit_id);
+CREATE TABLE IF NOT EXISTS file_skills (
+    skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+    file_id  TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    PRIMARY KEY (skill_id, file_id)
+);
+CREATE INDEX IF NOT EXISTS file_skills_by_file ON file_skills(file_id);
+CREATE TABLE IF NOT EXISTS doc_skills (
+    skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+    doc_id   TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+    PRIMARY KEY (skill_id, doc_id)
+);
+CREATE INDEX IF NOT EXISTS doc_skills_by_doc ON doc_skills(doc_id);
+PRAGMA user_version = 2;
 "#;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -59,6 +83,51 @@ pub struct FileInfo {
 pub struct DocInfo {
     pub id: String,
     pub summary: String,
+}
+
+/// A skill as listed next to the vertices that use it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SkillRef {
+    pub id: String,
+    pub description: String,
+}
+
+/// The kind of vertex a `SkillUsed` edge starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkillTarget {
+    Unit,
+    File,
+    Doc,
+}
+
+impl SkillTarget {
+    pub const ALL: [SkillTarget; 3] = [SkillTarget::Unit, SkillTarget::File, SkillTarget::Doc];
+
+    /// The edge table and its target column.
+    pub fn link_table(self) -> (&'static str, &'static str) {
+        match self {
+            SkillTarget::Unit => ("unit_skills", "unit_id"),
+            SkillTarget::File => ("file_skills", "file_id"),
+            SkillTarget::Doc => ("doc_skills", "doc_id"),
+        }
+    }
+
+    pub fn table(self) -> Table {
+        match self {
+            SkillTarget::Unit => Table::Units,
+            SkillTarget::File => Table::Files,
+            SkillTarget::Doc => Table::Docs,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SkillTarget::Unit => "unit",
+            SkillTarget::File => "file",
+            SkillTarget::Doc => "doc",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -155,6 +224,7 @@ pub enum Table {
     Units,
     Files,
     Docs,
+    Skills,
 }
 
 impl Table {
@@ -163,6 +233,7 @@ impl Table {
             Table::Units => "units",
             Table::Files => "files",
             Table::Docs => "docs",
+            Table::Skills => "skills",
         }
     }
 }
@@ -185,6 +256,21 @@ pub fn file_neighbors(conn: &Connection, file_id: &str) -> rusqlite::Result<Vec<
         [file_id],
         |r| r.get(0),
     )
+}
+
+/// Skills linked to one unit, file or doc, sorted by id.
+pub fn skills_of(conn: &Connection, target: SkillTarget, id: &str) -> rusqlite::Result<Vec<SkillRef>> {
+    let (table, column) = target.link_table();
+    let sql = format!(
+        "SELECT s.id, s.description FROM skills s
+         JOIN {table} l ON l.skill_id = s.id
+         WHERE l.{column} = ?1 ORDER BY s.id"
+    );
+    rows(conn, &sql, [id], skill_ref_row)
+}
+
+pub fn skill_ref_row(r: &Row<'_>) -> rusqlite::Result<SkillRef> {
+    Ok(SkillRef { id: r.get(0)?, description: r.get(1)? })
 }
 
 pub fn load_unit_view(conn: &Connection, id: &str) -> rusqlite::Result<Option<UnitView>> {
