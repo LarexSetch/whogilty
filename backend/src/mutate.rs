@@ -1,7 +1,8 @@
-//! `POST /api/mutate`: ops are applied in order. Each op runs in its own savepoint, so a failing op
-//! is rolled back and reported while the successful ops are kept (HTTP 206).
+//! `POST /api/mutate`: ops run in two passes, first every `create_unit` and then every other op, each
+//! pass in input order. Each op runs in its own savepoint, so a failing op is rolled back and reported
+//! while the successful ops are kept (HTTP 206). Results are reported in input order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -10,7 +11,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::embed::{passage, Embedder};
-use crate::store::{encode_vector, exists, normalize_path, SkillTarget, Table};
+use crate::store::{ancestors, encode_vector, exists, normalize_path, SkillTarget, Table};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OpOk {
@@ -111,6 +112,19 @@ enum Op {
     },
     LinkSkill(SkillLink),
     UnlinkSkill(SkillLink),
+    LinkUnits(UnitLinks),
+    UnlinkUnits(UnitLinks),
+}
+
+/// A parent unit and the child units to link to it or unlink from it.
+#[derive(Debug, Deserialize)]
+struct UnitLinks {
+    #[serde(rename = "unitId")]
+    unit_id: Option<String>,
+    #[serde(rename = "unitOpid")]
+    unit_opid: Option<String>,
+    /// Each entry is the opid of a create_unit in the batch, or else a unit id.
+    childs: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,42 +135,93 @@ struct SkillLink {
     target: SkillTarget,
     #[serde(rename = "targetId")]
     target_id: Option<String>,
-    /// Only with type unit: the opid of a create_unit earlier in the batch.
+    /// Only with type unit: the opid of a create_unit anywhere in the batch.
     #[serde(rename = "unitOpid")]
     unit_opid: Option<String>,
 }
 
-/// Applies `ops` in order inside one transaction. Never fails because of a single op: op errors
-/// are collected in `err`. Fails only on database errors outside the ops (begin/commit).
+/// Units created in this batch, for `unitOpid` references.
+#[derive(Default)]
+struct Created {
+    /// opid of every create_unit op in the batch, successful or not.
+    opids: HashSet<String>,
+    /// opid of a successful create_unit -> the new unit id.
+    ids: HashMap<String, String>,
+}
+
+impl Created {
+    /// The unit an opid refers to. Fails if the opid names no create_unit, or one that failed.
+    fn by_opid(&self, opid: &str) -> Result<String> {
+        if let Some(id) = self.ids.get(opid) {
+            return Ok(id.clone());
+        }
+        if self.opids.contains(opid) {
+            bail!("unitOpid '{opid}' refers to a failed create_unit");
+        }
+        bail!("unitOpid '{opid}' does not match a create_unit in this batch")
+    }
+
+    /// A `childs` entry: the unit created by the create_unit with that opid, or else a unit id.
+    fn child(&self, raw: &str) -> Result<String> {
+        if self.opids.contains(raw) {
+            self.by_opid(raw)
+        } else {
+            Ok(raw.to_owned())
+        }
+    }
+}
+
+/// Applies `ops` inside one transaction: every `create_unit` first, then the other ops, each group in
+/// input order, so a `unitOpid` may refer to a create_unit anywhere in the batch. Results keep input
+/// order. Never fails because of a single op: op errors are collected in `err`. Fails only on
+/// database errors outside the ops (begin/commit).
 pub fn apply_batch(conn: &mut Connection, embedder: &dyn Embedder, ops: &[Value]) -> Result<MutateOutcome> {
+    let opids: Vec<String> = ops
+        .iter()
+        .enumerate()
+        .map(|(i, raw)| raw.get("opid").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| i.to_string()))
+        .collect();
+    let is_create = |raw: &Value| raw.get("op").and_then(Value::as_str) == Some("create_unit");
+    let order: Vec<usize> = (0..ops.len())
+        .filter(|&i| is_create(&ops[i]))
+        .chain((0..ops.len()).filter(|&i| !is_create(&ops[i])))
+        .collect();
+
+    let mut created = Created {
+        opids: (0..ops.len()).filter(|&i| is_create(&ops[i])).map(|i| opids[i].clone()).collect(),
+        ids: HashMap::new(),
+    };
+    let mut results: Vec<(usize, std::result::Result<OpOk, OpErr>)> = Vec::with_capacity(ops.len());
     let mut tx = conn.transaction()?;
-    // opid of a successful create_unit -> new unit id, for unitOpid references.
-    let mut created: HashMap<String, String> = HashMap::new();
-    let mut outcome = MutateOutcome::default();
-    for (i, raw) in ops.iter().enumerate() {
-        let opid = raw
-            .get("opid")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| i.to_string());
-        match run_op(&mut tx, embedder, &created, raw) {
+    for i in order {
+        let opid = opids[i].clone();
+        match run_op(&mut tx, embedder, &created, &ops[i]) {
             Ok((id, is_create_unit)) => {
                 if let (true, Some(id)) = (is_create_unit, &id) {
-                    created.insert(opid.clone(), id.clone());
+                    created.ids.insert(opid.clone(), id.clone());
                 }
-                outcome.ok.push(OpOk { opid, id });
+                results.push((i, Ok(OpOk { opid, id })));
             }
-            Err(e) => outcome.err.push(OpErr { opid, msg: format!("{e:#}") }),
+            Err(e) => results.push((i, Err(OpErr { opid, msg: format!("{e:#}") }))),
         }
     }
     tx.commit()?;
+
+    results.sort_by_key(|(i, _)| *i);
+    let mut outcome = MutateOutcome::default();
+    for (_, result) in results {
+        match result {
+            Ok(ok) => outcome.ok.push(ok),
+            Err(err) => outcome.err.push(err),
+        }
+    }
     Ok(outcome)
 }
 
 fn run_op(
     tx: &mut Transaction<'_>,
     embedder: &dyn Embedder,
-    created: &HashMap<String, String>,
+    created: &Created,
     raw: &Value,
 ) -> Result<(Option<String>, bool)> {
     let op: Op = serde_json::from_value(raw.clone()).map_err(|e| anyhow!("invalid op: {e}"))?;
@@ -171,7 +236,7 @@ fn run_op(
 fn apply_op(
     conn: &Connection,
     embedder: &dyn Embedder,
-    created: &HashMap<String, String>,
+    created: &Created,
     op: &Op,
 ) -> Result<Option<String>> {
     let id = match op {
@@ -333,6 +398,36 @@ fn apply_op(
             )?;
             None
         }
+        Op::LinkUnits(links) => {
+            let parent = resolve_unit(created, &links.unit_id, &links.unit_opid)?;
+            require_childs(links)?;
+            ensure(conn, Table::Units, "unit", &parent)?;
+            for raw in &links.childs {
+                let child = created.child(raw)?;
+                ensure(conn, Table::Units, "unit", &child)?;
+                if child == parent {
+                    bail!("unit '{child}' cannot be its own parent");
+                }
+                if ancestors(conn, &parent)?.contains(&child) {
+                    bail!("linking unit '{child}' under '{parent}' would make a cycle");
+                }
+                conn.execute("UPDATE units SET parent_id = ?1 WHERE id = ?2", params![parent, child])?;
+            }
+            None
+        }
+        Op::UnlinkUnits(links) => {
+            // A link that does not exist is not an error: there is nothing to remove.
+            let parent = resolve_unit(created, &links.unit_id, &links.unit_opid)?;
+            require_childs(links)?;
+            for raw in &links.childs {
+                let child = created.child(raw)?;
+                conn.execute(
+                    "UPDATE units SET parent_id = NULL WHERE id = ?1 AND parent_id = ?2",
+                    params![child, parent],
+                )?;
+            }
+            None
+        }
         Op::UnlinkSkill(link) => {
             // A link that does not exist is not an error: there is nothing to remove.
             let target = resolve_skill_target(created, link)?;
@@ -348,7 +443,7 @@ fn apply_op(
 }
 
 /// The id of the unit, file or doc a skill link points to.
-fn resolve_skill_target(created: &HashMap<String, String>, link: &SkillLink) -> Result<String> {
+fn resolve_skill_target(created: &Created, link: &SkillLink) -> Result<String> {
     match link.target {
         SkillTarget::Unit => resolve_unit(created, &link.target_id, &link.unit_opid),
         SkillTarget::File | SkillTarget::Doc => {
@@ -361,14 +456,19 @@ fn resolve_skill_target(created: &HashMap<String, String>, link: &SkillLink) -> 
     }
 }
 
-fn resolve_unit(created: &HashMap<String, String>, unit_id: &Option<String>, unit_opid: &Option<String>) -> Result<String> {
+fn resolve_unit(created: &Created, unit_id: &Option<String>, unit_opid: &Option<String>) -> Result<String> {
     match (unit_id, unit_opid) {
         (Some(id), _) => Ok(id.clone()),
-        (None, Some(opid)) => created.get(opid).cloned().ok_or_else(|| {
-            anyhow!("unitOpid '{opid}' does not match a successful create_unit earlier in this batch")
-        }),
+        (None, Some(opid)) => created.by_opid(opid),
         (None, None) => bail!("a unit id or unitOpid is required"),
     }
+}
+
+fn require_childs(links: &UnitLinks) -> Result<()> {
+    if links.childs.is_empty() {
+        bail!("childs must not be empty");
+    }
+    Ok(())
 }
 
 fn ensure(conn: &Connection, table: Table, label: &str, id: &str) -> Result<()> {

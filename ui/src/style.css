@@ -198,6 +198,16 @@ main {
 .dot.doc { background: #f1e6fb; border-color: #8250df; }
 .dot.unlinked { background: #f0f0f0; border-color: #8c959f; border-style: dashed; }
 
+.line {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  margin-right: 6px;
+  vertical-align: middle;
+  border-top: 3px solid;
+}
+.line.involve { border-color: #3d6fd8; }
+
 /* Skills page */
 
 .skills-sidebar {

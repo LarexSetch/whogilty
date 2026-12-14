@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS units (
     id          TEXT PRIMARY KEY,
     description TEXT NOT NULL,
     bound       TEXT NOT NULL,
-    vector      BLOB NOT NULL
+    vector      BLOB NOT NULL,
+    parent_id   TEXT REFERENCES units(id) ON DELETE SET NULL
 );
 CREATE TABLE IF NOT EXISTS files (
     id             TEXT PRIMARY KEY,
@@ -69,8 +70,10 @@ CREATE TABLE IF NOT EXISTS doc_skills (
     PRIMARY KEY (skill_id, doc_id)
 );
 CREATE INDEX IF NOT EXISTS doc_skills_by_doc ON doc_skills(doc_id);
-PRAGMA user_version = 2;
 "#;
+
+/// The schema version `init` leaves the database at.
+pub const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FileInfo {
@@ -83,6 +86,13 @@ pub struct FileInfo {
 pub struct DocInfo {
     pub id: String,
     pub summary: String,
+}
+
+/// A unit as listed next to its parent or child units.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UnitRef {
+    pub id: String,
+    pub description: String,
 }
 
 /// A skill as listed next to the vertices that use it.
@@ -135,6 +145,9 @@ pub struct UnitView {
     pub id: String,
     pub description: String,
     pub bound: String,
+    /// The parent unit; `null` for a root unit.
+    #[serde(rename = "parentId")]
+    pub parent_id: Option<String>,
     pub docs: Vec<DocInfo>,
     pub files: Vec<FileInfo>,
 }
@@ -159,7 +172,29 @@ fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     conn.execute_batch(SCHEMA)?;
+    migrate(conn)?;
     Ok(())
+}
+
+/// Brings databases created by older versions up to `SCHEMA_VERSION`. `CREATE TABLE IF NOT EXISTS`
+/// does not change existing tables, so new columns are added here. Safe to run on every open.
+fn migrate(conn: &Connection) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    // Version 3: the unit hierarchy.
+    if !has_column(&tx, "units", "parent_id")? {
+        tx.execute_batch("ALTER TABLE units ADD COLUMN parent_id TEXT REFERENCES units(id) ON DELETE SET NULL;")?;
+    }
+    tx.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS units_by_parent ON units(parent_id);
+         PRAGMA user_version = {SCHEMA_VERSION};"
+    ))?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let names: Vec<String> = rows(conn, &format!("PRAGMA table_info({table})"), [], |r| r.get(1))?;
+    Ok(names.iter().any(|n| n == column))
 }
 
 /// Normalizes a project-relative path used as a file or doc id.
@@ -273,13 +308,52 @@ pub fn skill_ref_row(r: &Row<'_>) -> rusqlite::Result<SkillRef> {
     Ok(SkillRef { id: r.get(0)?, description: r.get(1)? })
 }
 
+pub fn unit_ref_row(r: &Row<'_>) -> rusqlite::Result<UnitRef> {
+    Ok(UnitRef { id: r.get(0)?, description: r.get(1)? })
+}
+
+/// The direct parent of a unit, if it has one.
+pub fn parent_of(conn: &Connection, unit_id: &str) -> rusqlite::Result<Option<UnitRef>> {
+    conn.query_row(
+        "SELECT p.id, p.description FROM units u JOIN units p ON p.id = u.parent_id WHERE u.id = ?1",
+        [unit_id],
+        unit_ref_row,
+    )
+    .optional()
+}
+
+/// The direct child units of a unit, sorted by id.
+pub fn childs_of(conn: &Connection, unit_id: &str) -> rusqlite::Result<Vec<UnitRef>> {
+    rows(conn, "SELECT id, description FROM units WHERE parent_id = ?1 ORDER BY id", [unit_id], unit_ref_row)
+}
+
+/// The ancestors of a unit, nearest first. The tree has no cycles, but the walk stops at a repeat anyway.
+pub fn ancestors(conn: &Connection, unit_id: &str) -> rusqlite::Result<Vec<String>> {
+    rows(
+        conn,
+        "WITH RECURSIVE up(id) AS (
+             SELECT parent_id FROM units WHERE id = ?1 AND parent_id IS NOT NULL
+             UNION
+             SELECT u.parent_id FROM units u JOIN up ON u.id = up.id WHERE u.parent_id IS NOT NULL
+         )
+         SELECT id FROM up",
+        [unit_id],
+        |r| r.get(0),
+    )
+}
+
 pub fn load_unit_view(conn: &Connection, id: &str) -> rusqlite::Result<Option<UnitView>> {
     let unit = conn
-        .query_row("SELECT id, description, bound FROM units WHERE id = ?1", [id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        .query_row("SELECT id, description, bound, parent_id FROM units WHERE id = ?1", [id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
         })
         .optional()?;
-    let Some((id, description, bound)) = unit else {
+    let Some((id, description, bound, parent_id)) = unit else {
         return Ok(None);
     };
     let files = rows(
@@ -298,7 +372,7 @@ pub fn load_unit_view(conn: &Connection, id: &str) -> rusqlite::Result<Option<Un
         [&id],
         doc_row,
     )?;
-    Ok(Some(UnitView { id, description, bound, docs, files }))
+    Ok(Some(UnitView { id, description, bound, parent_id, docs, files }))
 }
 
 #[cfg(test)]

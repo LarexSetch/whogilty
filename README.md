@@ -89,7 +89,7 @@ The UI is editable: it changes data through the backend API with the same token.
 open, keeps it in browser `localStorage`, and shows the project that token belongs to. The button in the top right
 corner switches between two pages:
 
-* **Graph**: the responsibility graph (read-only).
+* **Graph**: the responsibility graph (read-only). Child units are linked to their parent unit by an `involve` line.
 * **Skills**: the list of skills with Add and Delete, and a form to edit a skill's id, description and explanation.
 
 ## Build and run
@@ -183,7 +183,7 @@ the project token from `data/config.yaml`.
 |-----------------|----------------------------|---------------------------------------------------------------------------------|
 | `contextualize` | `GET /api/contextualize`   | Before starting a task. Split complex tasks into several smaller queries. |
 | `expand_file`   | `GET /api/expand/file`     | Before modifying an existing file, to see its neighbours and their bounds.      |
-| `mutate_graph`  | `POST /api/mutate`         | After changing the codebase, to keep units, files, docs, relations and skill links current. |
+| `mutate_graph`  | `POST /api/mutate`         | After changing the codebase, to keep units, files, docs, relations, the unit hierarchy and skill links current. |
 | `search_skills` | `GET /api/skill`           | Before starting a task, to find the skills that apply (top 3, or all without a query). |
 | `explain_skill` | `GET /api/skill/{id}`      | When a skill applies to the task, to read how to apply it.                       |
 | `create_skill`  | `PUT /api/skill/{id}`      | When a reusable way of working appears, or a skill must change.                  |

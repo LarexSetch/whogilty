@@ -13,6 +13,8 @@ export interface UnitView {
   id: string;
   description: string;
   bound: string;
+  /** The parent unit; null for a root unit. Missing from backends without the unit hierarchy. */
+  parentId?: string | null;
   docs: DocInfo[];
   files: FileInfo[];
 }

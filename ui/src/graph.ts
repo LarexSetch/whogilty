@@ -73,6 +73,7 @@ const STYLE = [
   },
   { selector: "edge.contains", style: { "line-color": "#9db6ea", "target-arrow-color": "#9db6ea", "line-style": "dashed" } },
   { selector: "edge.relates", style: { "line-color": "#6e7781", "target-arrow-color": "#6e7781" } },
+  { selector: "edge.involve", style: { width: 2.5, "line-color": "#3d6fd8", "target-arrow-color": "#3d6fd8", label: "data(label)", "font-size": 9, color: "#3d6fd8", "text-rotation": "autorotate", "text-background-color": "#ffffff", "text-background-opacity": 1 } },
   { selector: ".dim", style: { opacity: 0.15 } },
   { selector: "node.match", style: { "border-width": 3, "border-color": "#d1242f" } },
   { selector: "node:selected", style: { "border-width": 3, "border-color": "#0969da" } },
@@ -101,7 +102,7 @@ export class GraphView {
       this.info.set(key, info);
       elements.push({ group: "nodes", data: { id: key, label }, classes: `${kind} ${info.state}` });
     };
-    const addEdge = (source: string, target: string, kind: "contains" | "relates", label = "") => {
+    const addEdge = (source: string, target: string, kind: "contains" | "relates" | "involve", label = "") => {
       elements.push({
         group: "edges",
         data: { id: `${kind}:${source}->${target}`, source, target, label },
@@ -131,6 +132,12 @@ export class GraphView {
     }
     for (const rel of graph.fileRelations) {
       addEdge(nodeId("file", rel.sourceFileId), nodeId("file", rel.targetFileId), "relates", rel.summary);
+    }
+    // Unit hierarchy: a line Unit -involve-> child unit (no nested blocks).
+    for (const unit of graph.units) {
+      if (unit.parentId && this.info.has(nodeId("unit", unit.parentId))) {
+        addEdge(nodeId("unit", unit.parentId), nodeId("unit", unit.id), "involve", "involve");
+      }
     }
 
     this.cy = cytoscape({
@@ -198,6 +205,11 @@ export class GraphView {
     if (info.unit) {
       const unit = info.unit;
       out.push(heading("Unit"), field("Description", unit.description), field("Bound", unit.bound), field("Id", unit.id));
+      if (graph) {
+        const parent = graph.units.find((u) => u.id === unit.parentId);
+        const childs = graph.units.filter((u) => u.parentId === unit.id).map((u) => u.description);
+        out.push(field("Parent", parent?.description ?? ""), list(`Childs (${childs.length})`, childs));
+      }
       out.push(list(`Files (${unit.files.length})`, unit.files.map((f) => f.id)));
       out.push(list(`Docs (${unit.docs.length})`, unit.docs.map((d) => d.id)));
     }

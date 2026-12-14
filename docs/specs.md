@@ -21,6 +21,7 @@ Unit
   id: uuid
   description: string
   bound: string
+  parent_id: uuid | null - the parent unit (see Unit Hierarchy)
   vector: float[]  
 ```
 
@@ -72,6 +73,16 @@ relatesTo
 contains
 ```
 
+### Unit Hierarchy
+
+Links a parent Unit to a child Unit. Units form a tree: a unit has at most one parent and any number of child units, and there are no cycles. The hierarchy is stored as `parent_id` on the child and is not part of any vector.
+
+```
+involves
+```
+
+Removing a parent unit keeps its child units; they only lose their parent.
+
 ### Skill Usage
 
 Links a Unit, File or Document to a Skill it uses.
@@ -101,6 +112,8 @@ Removing a unit, file or document removes only its `SkillUsed` edges: the skills
   "items": [{
     id, description, bound,
     skills: [{id,description}] - skills used by the unit itself
+    parent: {id,description} | null - the direct parent unit
+    childs: [{id,description}] - the direct child units, sorted by id
     docs: [{id,summary,skills:[{id,description}]}]
     files: [{id, responsibility, bound, skills:[{id,description}]}]
   }]
@@ -108,6 +121,8 @@ Removing a unit, file or document removes only its `SkillUsed` edges: the skills
 ```
 
 Every `skills` field lists only the skills linked to that unit, file or document, not the skills of its contents.
+
+The search stays flat: the hierarchy adds no score and no extra units. `parent` and `childs` only add context to the units that the search returned.
 
 ## Graph Mutation
 
@@ -129,6 +144,8 @@ For operations creating and updating nodes, documents, or files, a vector is cal
 -----
 id - the id of the created, updated, replaced or removed vertex; link* and unlink* ops return no id
 
+Ops run in two passes inside one transaction: first every `create_unit` op in input order, then every other op in input order. So a `unitOpid` may refer to a `create_unit` anywhere in the batch. The `ops` and `err` lists are reported in input order.
+
 ### ops Structures 
 create_unit - {description,bound}
 update_unit - {id,description?,bound?}
@@ -138,11 +155,14 @@ link_file_to_unit|unlink_file_to_unit - {unitId?,unitOpid?,fileId} - unitOpid if
 link_doc_to_unit|unlink_doc_to_unit - {unitId?,unitOpid?,docId} - unitOpid if unitId unknown
 link_file_to_file - {sourceFileId,targetFileId,summary} - replace or create
 unlink_file_to_file - {sourceFileId,targetFileId}
+link_units|unlink_units - {unitId?,unitOpid?,childs:[unitId|unitOpid]} - makes each child a child unit of the given unit, or removes that link; a childs entry equal to the opid of a create_unit in the batch means the unit it created, otherwise it is a unit id
 link_skill|unlink_skill - {skillId,type,targetId?,unitOpid?} - type is unit|file|doc; targetId is the id of the unit, file or doc; unitOpid (only with type unit) if the unit id is unknown
 remove_file - {id} - also removes all its edges: contains, relatesTo (both directions) and SkillUsed
 remove_doc - {id} - also removes its contains and SkillUsed edges
-remove_unit - {id} - remove unit and related docs and files and keep only files or docs which contains in another unit. Removed files lose all their relatesTo edges (both directions), as in remove_file. Removed units, files and docs lose their SkillUsed edges.
+remove_unit - {id} - remove unit and related docs and files and keep only files or docs which contains in another unit. Removed files lose all their relatesTo edges (both directions), as in remove_file. Removed units, files and docs lose their SkillUsed edges. Child units of a removed unit are kept and lose their parent.
 ```
+
+`link_units` rules: a unit has one parent, so linking a child that already has a parent moves it; children that are not listed keep their parent. The op fails, and links no child at all, if `childs` is empty, if the parent or a child does not exist, if a unitOpid refers to a failed create_unit, or if a link would make a cycle (a unit as its own parent or ancestor). Linking an existing pair again changes nothing. `unlink_units` also fails if `childs` is empty or a unitOpid does not resolve; unlinking a link that does not exist (including an unknown child id) changes nothing and does not fail.
 
 `link_skill` fails if the skill or the target does not exist; linking an existing pair again changes nothing. `unlink_skill` of a link that does not exist changes nothing and does not fail. Ops never create or remove skills: that is done only through the skill endpoints below, and no op removes a skill.
 
@@ -168,6 +188,7 @@ Retrieving all relations in the system
 {
   "units": [{
     id, description, bound,
+    parentId: string | null - the parent unit
     docs: [{id,summary}]
     files: [{id, responsibility, bound}]
   }],
@@ -289,7 +310,7 @@ REQUEST_TIMEOUT=
 
 * contextualize (`GET /api/contextualize`) - find responsibility nodes (Unit), related files, and documents based on a semantic description of the task. Call before starting work on a task. For complex multi-part tasks, split the query into several smaller calls
 * expand_file (`GET /api/expand/file`) - get all neighboring files connected via relatesTo (incoming and outgoing dependencies), their responsibilities (`responsibility`) and boundaries (`bound`). Call before modifying an existing file. 
-* mutate_graph (`POST /api/mutate`) - perform an batch update of the responsibility graph (creating/updating Unit nodes, files, documents, relations between them, and links to skills). Call after making changes to the codebase. A skill must be created with create_skill before it is linked
+* mutate_graph (`POST /api/mutate`) - perform an batch update of the responsibility graph (creating/updating Unit nodes, files, documents, relations between them, the unit hierarchy, and links to skills). Call after making changes to the codebase. A skill must be created with create_skill before it is linked
 * search_skills (`GET /api/skill?query=<string|null>`) - find the skills relevant to a task (top 3), or list all skills when called without a query. Call before starting work on a task, next to contextualize
 * explain_skill (`GET /api/skill/{id}`) - get the full explanation of a skill. Call when a skill returned by search_skills, contextualize or expand_file applies to the current task
 * create_skill (`PUT /api/skill/{id}`) - create a skill, or replace the description and explanation of an existing one; input {id,description,explanation}. Call when a reusable way of doing work appears in the project, or an existing skill must change
@@ -300,7 +321,7 @@ REQUEST_TIMEOUT=
 * Implements rendering of the graphical interface using the provided token (which is saved in the browser for sharing between sessions)
 * UI is editable: it may change data through the Backend API with the same token
 * A button in the top right corner switches between two pages: Graph and Skills
-* Graph page: displays the graph of relations between elements while attempting to arrange all objects with minimal crossings. Skills are not shown here
+* Graph page: displays the graph of relations between elements while attempting to arrange all objects with minimal crossings. Skills are not shown here. The unit hierarchy is drawn as lines `Unit -involve-> Child unit` (no nested blocks), and the details of a unit list its parent and child units
 * Skills page is split into two parts. Skills are shown only on this page:
   * Sidebar: the list of all skills, an Add button, and a Delete button on each skill (`DELETE /api/skill/{id}`)
   * Editing: a form with 3 fields (id, description, explanation) for the skill selected in the sidebar, or for a new one after Add; saving sends `PUT /api/skill/{id}`. The id field is editable only for a new skill. All three fields are required: Save is refused while any field is empty or the id does not match the id format, and a 400 or 422 from the backend is shown next to the form without changing the saved skill

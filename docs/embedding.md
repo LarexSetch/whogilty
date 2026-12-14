@@ -27,6 +27,7 @@ vector = embed(source)
 ```
 
 * For a Unit, `update_unit` uses the fields after the update, so an omitted field keeps its old value in the string.
+* The unit hierarchy (`parent_id`, set by `link_units`) is not embedded: linking units does not change any vector.
 * For a Skill, only `description` is embedded: `explanation` and `id` do not take part, so a search matches what the
   skill is, not how it is applied.
 * The vector is stored as computed and recomputed on every write of the vertex. Writes that change only edges

@@ -7,8 +7,9 @@ use serde::Serialize;
 
 use crate::index::{Hit, Kind};
 use crate::store::{
-    self, doc_row, file_row, file_neighbors, rows, skill_ref_row, skills_of, units_containing_doc,
-    units_containing_file, DocInfo, FileInfo, SkillRef, SkillTarget, Table, UnitView,
+    self, childs_of, doc_row, file_row, file_neighbors, parent_of, rows, skill_ref_row, skills_of,
+    units_containing_doc, units_containing_file, DocInfo, FileInfo, SkillRef, SkillTarget, Table, UnitRef,
+    UnitView,
 };
 
 /// Score multiplier for a unit reached through one `relatesTo` hop.
@@ -70,30 +71,39 @@ pub struct ContextDoc {
     pub skills: Vec<SkillRef>,
 }
 
-/// A contextualize result: the unit with its own skills, and all its files and docs.
+/// A contextualize result: the unit with its own skills, its direct parent and child units, and all
+/// its files and docs.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ContextUnit {
     pub id: String,
     pub description: String,
     pub bound: String,
     pub skills: Vec<SkillRef>,
+    /// The direct parent unit; `null` for a root unit.
+    pub parent: Option<UnitRef>,
+    /// The direct child units, sorted by id.
+    pub childs: Vec<UnitRef>,
     pub docs: Vec<ContextDoc>,
     pub files: Vec<ContextFile>,
 }
 
 /// The `limit` best units for the hits, each with all of its files and docs and their skills.
+/// Ranking is flat: the hierarchy only adds `parent` and `childs` to the units found.
 pub fn units_for_hits(conn: &Connection, hits: &[Hit], limit: usize) -> rusqlite::Result<Vec<ContextUnit>> {
     let mut out = Vec::new();
     for (id, _score) in rank_units(conn, hits)?.into_iter().take(limit) {
         if let Some(unit) = store::load_unit_view(conn, &id)? {
-            out.push(with_skills(conn, unit)?);
+            out.push(enrich(conn, unit)?);
         }
     }
     Ok(out)
 }
 
-fn with_skills(conn: &Connection, unit: UnitView) -> rusqlite::Result<ContextUnit> {
+/// Adds skills to the unit, its files and docs, and the unit's direct parent and child units.
+fn enrich(conn: &Connection, unit: UnitView) -> rusqlite::Result<ContextUnit> {
     let skills = skills_of(conn, SkillTarget::Unit, &unit.id)?;
+    let parent = parent_of(conn, &unit.id)?;
+    let childs = childs_of(conn, &unit.id)?;
     let mut docs = Vec::with_capacity(unit.docs.len());
     for doc in unit.docs {
         let skills = skills_of(conn, SkillTarget::Doc, &doc.id)?;
@@ -104,7 +114,16 @@ fn with_skills(conn: &Connection, unit: UnitView) -> rusqlite::Result<ContextUni
         let skills = skills_of(conn, SkillTarget::File, &file.id)?;
         files.push(ContextFile { file, skills });
     }
-    Ok(ContextUnit { id: unit.id, description: unit.description, bound: unit.bound, skills, docs, files })
+    Ok(ContextUnit {
+        id: unit.id,
+        description: unit.description,
+        bound: unit.bound,
+        skills,
+        parent,
+        childs,
+        docs,
+        files,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -203,11 +222,12 @@ pub struct Graph {
 }
 
 pub fn graph(conn: &Connection, project: &str) -> rusqlite::Result<Graph> {
-    let mut units = rows(conn, "SELECT id, description, bound FROM units ORDER BY id", [], |r| {
+    let mut units = rows(conn, "SELECT id, description, bound, parent_id FROM units ORDER BY id", [], |r| {
         Ok(UnitView {
             id: r.get(0)?,
             description: r.get(1)?,
             bound: r.get(2)?,
+            parent_id: r.get(3)?,
             docs: Vec::new(),
             files: Vec::new(),
         })

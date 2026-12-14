@@ -21,12 +21,14 @@ const OP_NAMES: &[&str] = &[
     "remove_unit",
     "link_skill",
     "unlink_skill",
+    "link_units",
+    "unlink_units",
 ];
 
 const MUTATE_DESCRIPTION: &str = "\
 Perform a batch update of the responsibility graph (creating/updating Unit nodes, files, documents, \
-relations between them, and links to skills). Call after making changes to the codebase.
-Ops are applied in order. Failed ops are reported in `err` and rolled back; successful ops are saved.
+relations between them, the unit hierarchy, and links to skills). Call after making changes to the codebase.
+create_unit ops run first, then the other ops in order; results are listed in input order. Failed ops are reported in `err` and rolled back; successful ops are saved.
 File and doc ids are paths relative to the project root.
 Op fields:
 - create_unit {description, bound} -> returns the new unit id
@@ -35,13 +37,16 @@ Op fields:
 - replace_doc {id, summary} (create or replace)
 - link_file_to_unit | unlink_file_to_unit {unitId | unitOpid, fileId}
 - link_doc_to_unit | unlink_doc_to_unit {unitId | unitOpid, docId}
-  (unitOpid = the opid of a create_unit earlier in the same batch)
+  (unitOpid = the opid of a create_unit anywhere in the same batch)
 - link_file_to_file {sourceFileId, targetFileId, summary} (create or replace)
 - unlink_file_to_file {sourceFileId, targetFileId}
 - remove_file {id}, remove_doc {id} (also removes their links)
 - remove_unit {id} (also removes its files and docs that no other unit contains)
 - link_skill | unlink_skill {skillId, type, targetId | unitOpid}
   (type: unit, file or doc; targetId: the id of that unit, file or doc; unitOpid only with type unit)
+- link_units | unlink_units {unitId | unitOpid, childs: [unitId | unitOpid]}
+  (makes each child a sub-unit of the unit; a unit has one parent, linking again moves it; no cycles;
+  removing a unit keeps its child units)
 Removing a unit, file or doc removes only its skill links; the skills are kept.
 Link and unlink ops return no id. unlink of a missing link is not an error.
 Create files and docs before linking them. Create a skill with create_skill before linking it.";
@@ -107,7 +112,8 @@ their responsibilities (`responsibility`) and boundaries (`bound`). Call before 
                                 "targetFileId": { "type": "string" },
                                 "skillId": { "type": "string" },
                                 "type": { "type": "string", "enum": ["unit", "file", "doc"] },
-                                "targetId": { "type": "string" }
+                                "targetId": { "type": "string" },
+                                "childs": { "type": "array", "items": { "type": "string" }, "description": "link_units/unlink_units: child unit ids or create_unit opids." }
                             },
                             "required": ["opid", "op"]
                         }
