@@ -158,7 +158,9 @@ Then run `/mcp` inside Claude Code to check that `whogilty` is connected.
 
 ### Other MCP clients (Claude Desktop, Cursor, etc.)
 
-Most clients accept the same `mcpServers` JSON block:
+Most clients accept the same `mcpServers` JSON block. A ready-to-edit copy is in `mcp.example.json`: copy it into
+your client's config (for Claude Code, `.mcp.json` in the project root), then set the absolute path to the binary and
+the project token from `data/config.yaml`.
 
 ```json
 {
@@ -189,7 +191,8 @@ Most clients accept the same `mcpServers` JSON block:
 
 ### Suggested agent instructions
 
-Add something like this to your project's `CLAUDE.md` / `AGENTS.md`:
+Add something like this to your project's `CLAUDE.md` / `AGENTS.md`. This repository uses it itself: see `AGENTS.md`,
+which `CLAUDE.md` imports so Claude Code reads it too.
 
 ```markdown
 ## Responsibility graph (whogilty MCP)

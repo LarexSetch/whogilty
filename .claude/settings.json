@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./data/**)",
+      "Read(./.git/**)",
+      "Read(./target/**)"
+    ]
+  }
+}

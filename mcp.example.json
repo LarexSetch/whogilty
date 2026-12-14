@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "whogilty": {
+      "type": "stdio",
+      "command": "/absolute/path/to/whogilty/target/release/whogilty-mcp",
+      "args": [],
+      "env": {
+        "API_URL": "http://localhost:8080",
+        "API_TOKEN": "replace-with-a-long-random-token",
+        "REQUEST_TIMEOUT": "30"
+      }
+    }
+  }
+}
