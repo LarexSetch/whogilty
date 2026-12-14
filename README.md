@@ -108,7 +108,7 @@ make up-local              # or build the images from this checkout and start
 * API: <http://localhost:8080/api/...>
 * The config and databases live in the mounted folder `./data/`.
 
-`make up` uses `ghcr.io/larexsetch/whogilty-backend` and `whogilty-ui` (linux/amd64 and linux/arm64); set
+`make up` uses `ghcr.io/larexsetch/whogilty-backend` and `whogilty-ui` (linux/amd64); set
 `REGISTRY=...` for another registry. `make up-local` tags its images `whogilty/*:local`. The first local build
 compiles the backend and downloads the embedding model into the image, so it takes a while.
 Stop with `make down`; `make help` lists the other targets. Plain `docker compose up --build -d` still works.
@@ -123,7 +123,7 @@ curl -H "Authorization: Bearer token-for-project-a" http://localhost:8080/api/gr
 ### MCP gateway
 
 The gateway runs on the agent's machine, not in Docker. Every GitHub release has prebuilt binaries attached:
-`whogilty-mcp-<tag>-<platform>.tar.gz` with a `.sha256` file, for `linux-amd64`, `linux-arm64` (Debian 12+,
+`whogilty-mcp-<tag>-<platform>.tar.gz` with a `.sha256` file, for `linux-amd64` (Debian 12+,
 Ubuntu 22.04+), `macos-amd64` and `macos-arm64`. Unpack it and use the absolute path to `whogilty-mcp`.
 On macOS, a downloaded binary may need `xattr -d com.apple.quarantine whogilty-mcp` before the first run.
 
@@ -137,7 +137,7 @@ make mcp    # cargo build --release -p whogilty-mcp
 ### Releases
 
 Publishing a GitHub release (tag such as `v0.2.0`) runs `.github/workflows/release.yml`. In parallel, it builds
-the gateway for the four platforms and attaches them to the release, and pushes the backend and UI images to
+the gateway for the three platforms and attaches them to the release, and pushes the backend and UI images to
 `ghcr.io/<owner>/` tagged `0.2.0`, `0.2`, `v0.2.0` and `latest` (pre-releases get only the version tags).
 
 ### Tests
