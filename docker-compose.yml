@@ -1,5 +1,10 @@
+# Two ways to run (see the Makefile):
+#   make up        pull the published images from the registry
+#   make up-local  build the images from this checkout
+# WHOGILTY_REGISTRY and WHOGILTY_VERSION select the images; a local build tags them with the same names.
 services:
   backend:
+    image: ${WHOGILTY_REGISTRY:-ghcr.io/larexsetch}/whogilty-backend:${WHOGILTY_VERSION:-latest}
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -11,6 +16,7 @@ services:
     restart: unless-stopped
 
   ui:
+    image: ${WHOGILTY_REGISTRY:-ghcr.io/larexsetch}/whogilty-ui:${WHOGILTY_VERSION:-latest}
     build: ./ui
     environment:
       # Empty: the UI calls /api on its own origin (the router).
