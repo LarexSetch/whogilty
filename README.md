@@ -220,5 +220,5 @@ which `CLAUDE.md` imports so Claude Code reads it too.
 
 ## License
 
-Dual-licensed: GNU GPL v3 (see [LICENSE-GPL.md](LICENSE-GPL.md)) or commercial (see [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)).
+Dual-licensed: GNU AGPL v3 (see [LICENSE-AGPL.md](LICENSE-AGPL.md)) or commercial (see [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)).
 Details in [LICENSE.md](LICENSE.md).

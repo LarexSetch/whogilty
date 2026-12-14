@@ -70,7 +70,7 @@ jobs:
           name="whogilty-mcp-${TAG}-${{ matrix.name }}"
           mkdir -p "dist/$name"
           cp "target/${{ matrix.target }}/release/whogilty-mcp" "dist/$name/"
-          cp LICENSE.md LICENSE-GPL.md LICENSE-COMMERCIAL.md mcp.example.json "dist/$name/"
+          cp LICENSE.md LICENSE-AGPL.md LICENSE-COMMERCIAL.md mcp.example.json "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
           echo "files=dist/$name.tar.gz dist/$name.tar.gz.sha256" >> "$GITHUB_OUTPUT"
