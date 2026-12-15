@@ -85,7 +85,7 @@ fn search_without_query_lists_all_sorted_and_with_query_takes_top_three() {
 fn skills_never_reach_contextualize() {
     let (project, _) = seeded();
     // The query matches only the skill text.
-    assert!(project.contextualize(&WordEmbedder, "anyhow context typed errors", 0.3).unwrap().is_empty());
+    assert!(project.contextualize(&WordEmbedder, "anyhow context typed errors", 0.3).unwrap().items.is_empty());
 }
 
 #[test]
@@ -179,19 +179,18 @@ fn reads_carry_own_skills_only() {
         )
         .unwrap();
 
-    let units = project.contextualize(&WordEmbedder, "payment processing", 0.1).unwrap();
-    let ids = |skills: &[whogilty_backend::store::SkillRef]| skills.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
-    assert_eq!(ids(&units[0].skills), vec![SKILL]);
-    assert_eq!(ids(&units[0].files[0].skills), vec![OTHER]);
-    assert_eq!(ids(&units[0].docs[0].skills), vec![SKILL]);
-    let json = serde_json::to_value(&units[0]).unwrap();
+    let context = project.contextualize(&WordEmbedder, "payment processing", 0.1).unwrap();
+    assert_eq!(context.items[0].skills, [SKILL]);
+    assert_eq!(context.files[0].skills, [OTHER]);
+    assert_eq!(context.docs[0].skills, [SKILL]);
+    let json = serde_json::to_value(&context).unwrap();
     assert_eq!(json["files"][0]["id"], "src/pay.rs", "file fields are flattened");
-    assert_eq!(json["files"][0]["skills"][0]["id"], OTHER);
+    assert_eq!(json["files"][0]["skills"][0], OTHER);
 
-    let neighbors = project.expand_file("src/invoice.rs").unwrap().unwrap();
-    assert_eq!(ids(&neighbors[0].skills), vec![OTHER]);
-    let neighbors = project.expand_file("src/pay.rs").unwrap().unwrap();
-    assert!(neighbors[0].skills.is_empty());
+    let expansion = project.expand_files(&["src/invoice.rs".to_owned()]).unwrap().unwrap();
+    let skills: Vec<_> = expansion.files.iter().map(|f| (f.file.id.as_str(), f.skills.clone())).collect();
+    assert_eq!(skills, [("src/invoice.rs", vec![]), ("src/pay.rs", vec![OTHER.to_owned()])]);
+    assert_eq!(expansion.skills.len(), 1);
 
     let graph = serde_json::to_value(project.graph().unwrap()).unwrap();
     assert_eq!(graph["skillRelations"][0], json!({"type": "unit", "skillId": SKILL, "targetId": unit}));
@@ -260,4 +259,22 @@ async fn http_endpoints_follow_the_spec() {
     assert_eq!(status, StatusCode::NO_CONTENT, "unknown id is still 204");
     let (_, value) = call(&app, "GET", "/api/skill", None).await;
     assert_eq!(value, json!({"items": []}));
+}
+
+#[tokio::test]
+async fn expand_endpoint_takes_repeated_ids() {
+    let (project, _) = seeded();
+    let app = app(project);
+    let (status, body) = call(&app, "GET", "/api/expand/file?id=src%2Fpay.rs&id=.%2Fsrc%2Finvoice.rs&id=nope.rs", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["files"].as_array().unwrap().len(), 2);
+    assert_eq!(body["missing"], json!(["nope.rs"]));
+
+    for (uri, expected) in [
+        ("/api/expand/file", StatusCode::BAD_REQUEST),
+        ("/api/expand/file?id=", StatusCode::BAD_REQUEST),
+        ("/api/expand/file?id=nope.rs", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(call(&app, "GET", uri, None).await.0, expected, "{uri}");
+    }
 }

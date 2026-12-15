@@ -19,7 +19,7 @@ use crate::config::Config;
 use crate::embed::Embedder;
 use crate::mutate::MutateOutcome;
 use crate::project::Project;
-use crate::query::{ContextUnit, Graph, Neighbor};
+use crate::query::{Context, Expansion, Graph};
 use crate::skill::{Skill, SkillError};
 use crate::store::{normalize_path, SkillRef};
 
@@ -77,7 +77,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 pub fn router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/api/contextualize", get(contextualize))
-        .route("/api/expand/file", get(expand_file))
+        .route("/api/expand/file", get(expand_files))
         .route("/api/mutate", post(mutate))
         .route("/api/graph", get(graph))
         .route("/api/skill", get(search_skills))
@@ -124,30 +124,33 @@ async fn contextualize(
     State(state): State<Arc<AppState>>,
     Extension(project): Extension<Arc<Project>>,
     Query(params): Query<ContextualizeParams>,
-) -> Result<Json<Items<ContextUnit>>, ApiError> {
+) -> Result<Json<Context>, ApiError> {
     let text = params.query.trim().to_owned();
     if text.is_empty() {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "query must not be empty"));
     }
-    let items = blocking(move || project.contextualize(state.embedder.as_ref(), &text, state.threshold)).await?;
-    Ok(Json(Items { items }))
+    blocking(move || project.contextualize(state.embedder.as_ref(), &text, state.threshold)).await.map(Json)
 }
 
-#[derive(Deserialize)]
-struct ExpandParams {
-    id: String,
-}
-
-async fn expand_file(
+/// `?id=<file>`, repeated for several files.
+async fn expand_files(
     Extension(project): Extension<Arc<Project>>,
-    Query(params): Query<ExpandParams>,
-) -> Result<Json<Items<Neighbor>>, ApiError> {
-    let id = normalize_path(&params.id).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
-    let lookup = id.clone();
-    let items = blocking(move || project.expand_file(&lookup))
+    Query(params): Query<Vec<(String, String)>>,
+) -> Result<Json<Expansion>, ApiError> {
+    let ids = params
+        .iter()
+        .filter(|(name, _)| name == "id")
+        .map(|(_, raw)| normalize_path(raw))
+        .collect::<anyhow::Result<Vec<String>>>()
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    if ids.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "at least one id is required"));
+    }
+    let names = ids.join("', '");
+    blocking(move || project.expand_files(&ids))
         .await?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("file '{id}' not found")))?;
-    Ok(Json(Items { items }))
+        .map(Json)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("file '{names}' not found")))
 }
 
 #[derive(Deserialize)]

@@ -199,7 +199,7 @@ the project token from `data/config.yaml`.
 | Tool            | Backend call               | When to call                                                                    |
 |-----------------|----------------------------|---------------------------------------------------------------------------------|
 | `contextualize` | `GET /api/contextualize`   | Before starting a task. Split complex tasks into several smaller queries. |
-| `expand_file`   | `GET /api/expand/file`     | Before modifying an existing file, to see its neighbours and their bounds.      |
+| `expand_file`   | `GET /api/expand/file`     | Before modifying existing files (all in one call), to see their neighbours and bounds. |
 | `mutate_graph`  | `POST /api/mutate`         | After changing the codebase, to keep units, files, docs, relations, the unit hierarchy and skill links current. |
 | `search_skills` | `GET /api/skill`           | Before starting a task, to find the skills that apply (top 3, or all without a query). |
 | `explain_skill` | `GET /api/skill/{id}`      | When a skill applies to the task, to read how to apply it.                       |
@@ -215,7 +215,7 @@ which `CLAUDE.md` imports so Claude Code reads it too.
 ## Responsibility graph (whogilty MCP)
 - Before starting a task, call `contextualize` and `search_skills` with short descriptions of each part of the task.
 - When a skill applies, call `explain_skill` and follow it.
-- Before editing an existing file, call `expand_file` for it and respect the `bound` of it and its neighbours.
+- Before editing existing files, call `expand_file` once with all of them and respect the `bound` of them and their neighbours.
 - After finishing changes, call `mutate_graph` in one batch: create or update units, files and docs,
   and add or remove links (including skill links) so the graph matches the code.
 ```

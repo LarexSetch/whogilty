@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::embed::{self, Embedder};
 use crate::mutate::{self, MutateOutcome};
-use crate::query::{self, ContextUnit, Graph, Neighbor};
+use crate::query::{self, Context as UnitContext, Expansion, Graph};
 use crate::search::{Searcher, TargetType};
 use crate::skill::{self, Skill, SkillError};
 use crate::store::{self, SkillRef};
@@ -52,7 +52,7 @@ impl Project {
         Ok(self.searcher.read().map_err(|_| anyhow!("searcher lock poisoned"))?.len())
     }
 
-    pub fn contextualize(&self, embedder: &dyn Embedder, text: &str, threshold: f32) -> Result<Vec<ContextUnit>> {
+    pub fn contextualize(&self, embedder: &dyn Embedder, text: &str, threshold: f32) -> Result<UnitContext> {
         let query_vector = embedder.embed(&embed::query(text)).context("computing query embedding")?;
         let hits = self
             .searcher
@@ -60,12 +60,12 @@ impl Project {
             .map_err(|_| anyhow!("searcher lock poisoned"))?
             .search(&query_vector, CONTEXT_TARGETS, threshold, RAW_HITS);
         let conn = self.conn()?;
-        Ok(query::units_for_hits(&conn, &hits, TOP_UNITS)?)
+        Ok(query::context_for_hits(&conn, &hits, TOP_UNITS)?)
     }
 
-    pub fn expand_file(&self, id: &str) -> Result<Option<Vec<Neighbor>>> {
+    pub fn expand_files(&self, ids: &[String]) -> Result<Option<Expansion>> {
         let conn = self.conn()?;
-        Ok(query::expand_file(&conn, id)?)
+        Ok(query::expand_files(&conn, ids)?)
     }
 
     pub fn graph(&self) -> Result<Graph> {

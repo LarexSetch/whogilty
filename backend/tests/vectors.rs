@@ -210,8 +210,8 @@ fn a_version_3_database_moves_its_vectors_once_and_stays_searchable() {
     }
 
     let project = Project::open("test", &path).unwrap();
-    let units = project.contextualize(&WordEmbedder, "charges cards", 0.35).unwrap();
-    assert_eq!(serde_json::to_value(&units).unwrap()[0]["id"], "pay");
+    let context = project.contextualize(&WordEmbedder, "charges cards", 0.35).unwrap();
+    assert_eq!(context.items[0].id, "pay");
     let skills = project.search_skills(&WordEmbedder, Some("retry"), 0.35).unwrap();
     assert_eq!(skills[0].id, SKILL);
     drop(project);

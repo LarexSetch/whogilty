@@ -14,7 +14,7 @@ Whogilty stores the responsibility graph of this codebase: units (areas of respo
 files and docs, with each file's responsibility and bound (what it must not do), and skills: reusable ways of doing work in this project.
 - Before starting a task, call contextualize and search_skills. Split complex tasks into several smaller queries.
 - When a skill applies to the task, call explain_skill and follow it.
-- Before modifying an existing file, call expand_file and respect the bounds of it and its neighbors.
+- Before modifying existing files, call expand_file once with all of them and respect the bounds of them and their neighbors.
 - After changing the codebase, call mutate_graph once with all updates, so the graph matches the code.
 - Record a new reusable way of working with create_skill, then link it with mutate_graph.";
 

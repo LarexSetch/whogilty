@@ -60,7 +60,9 @@ pub fn definitions() -> Value {
             "title": "Find responsible units",
             "description": "Find responsibility nodes (Unit), related files, and documents based on a semantic \
 description of the task. Call before starting work on a task. For complex multi-part tasks, split the query \
-into several smaller calls.",
+into several smaller calls. `items` are the units found, best first; their `parent`, `childs`, `docs`, `files` and \
+`skills` are ids, each defined once in the root lists `units`, `docs`, `files` and `skills` (a parent or child that \
+was itself found is defined in `items`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -73,14 +75,22 @@ into several smaller calls.",
         {
             "name": "expand_file",
             "title": "Expand file neighbors",
-            "description": "Get all neighboring files connected via relatesTo (incoming and outgoing dependencies), \
-their responsibilities (`responsibility`) and boundaries (`bound`). Call before modifying an existing file.",
+            "description": "Get the given files and all neighboring files connected via relatesTo (incoming and outgoing \
+dependencies), their responsibilities (`responsibility`) and boundaries (`bound`). Call before modifying existing files, \
+with all of them in one call. `items` are the relations (file `source` relates to file `target`, `linked_summary`); each \
+file is defined once in the root list `files`, and the skills it refers to by id in `skills`. `missing` lists requested \
+files that are not in the graph.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "File path relative to the project root." }
+                    "ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "type": "string" },
+                        "description": "File paths relative to the project root."
+                    }
                 },
-                "required": ["id"]
+                "required": ["ids"]
             },
             "annotations": { "readOnlyHint": true }
         },
@@ -194,8 +204,11 @@ pub async fn call(backend: &Backend, params: &Value) -> Result<Value, (i64, Stri
             Ok(query) => backend.get("/api/contextualize", &[("query", query)]).await,
             Err(msg) => return Ok(tool_error(msg)),
         },
-        "expand_file" => match string_arg(&args, "id") {
-            Ok(id) => backend.get("/api/expand/file", &[("id", id)]).await,
+        "expand_file" => match string_list_arg(&args, "ids") {
+            Ok(ids) => {
+                let query: Vec<(&str, &str)> = ids.into_iter().map(|id| ("id", id)).collect();
+                backend.get("/api/expand/file", &query).await
+            }
             Err(msg) => return Ok(tool_error(msg)),
         },
         "mutate_graph" => match args.get("ops") {
@@ -257,19 +270,27 @@ fn string_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("argument '{name}' must be a non-empty string"))
 }
 
+fn string_list_arg<'a>(args: &'a Value, name: &str) -> Result<Vec<&'a str>, String> {
+    args.get(name)
+        .and_then(Value::as_array)
+        .filter(|list| !list.is_empty())
+        .and_then(|list| list.iter().map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty())).collect())
+        .ok_or_else(|| format!("argument '{name}' must be a non-empty array of non-empty strings"))
+}
+
 /// `no_content` is the text for a 204 reply, which has no body.
 fn tool_result(reply: Result<Reply, String>, no_content: &str) -> Value {
     match reply {
-        Ok(Reply { status: 200, body }) => text_result(pretty(&body), false),
+        Ok(Reply { status: 200, body }) => text_result(compact(&body), false),
         Ok(Reply { status: 204, .. }) => text_result(no_content.to_owned(), false),
         Ok(Reply { status: 206, body }) => text_result(
             format!(
                 "Some operations failed (see \"err\"); the successful ones were saved.\n{}",
-                pretty(&body)
+                compact(&body)
             ),
             false,
         ),
-        Ok(Reply { status, body }) => text_result(format!("Backend returned HTTP {status}: {}", pretty(&body)), true),
+        Ok(Reply { status, body }) => text_result(format!("Backend returned HTTP {status}: {}", compact(&body)), true),
         Err(msg) => tool_error(msg),
     }
 }
@@ -282,10 +303,11 @@ fn text_result(text: String, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
-fn pretty(body: &Value) -> String {
+/// JSON without indentation: whitespace only costs the agent tokens.
+fn compact(body: &Value) -> String {
     match body {
         Value::String(s) => s.clone(),
-        other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+        other => other.to_string(),
     }
 }
 
@@ -307,6 +329,20 @@ mod tests {
         assert_eq!(result["content"][0]["text"], "Saved.");
         let result = tool_result(Ok(Reply { status: 422, body: json!({"error": "x"}) }), "Saved.");
         assert_eq!(result["isError"], true);
+    }
+
+    #[test]
+    fn answers_are_compact_json() {
+        let result = tool_result(Ok(Reply { status: 200, body: json!({"items": [{"id": "a b"}]}) }), "");
+        assert_eq!(result["content"][0]["text"], r#"{"items":[{"id":"a b"}]}"#);
+    }
+
+    #[test]
+    fn string_lists_need_at_least_one_non_empty_string() {
+        assert_eq!(string_list_arg(&json!({"ids": ["a", " b "]}), "ids").unwrap(), ["a", "b"]);
+        for bad in [json!({}), json!({"ids": []}), json!({"ids": "a"}), json!({"ids": ["a", ""]}), json!({"ids": [1]})] {
+            assert!(string_list_arg(&bad, "ids").is_err(), "{bad}");
+        }
     }
 
     #[test]

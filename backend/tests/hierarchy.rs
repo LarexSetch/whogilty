@@ -245,21 +245,23 @@ fn contextualize_adds_parent_and_childs_but_ranks_flat() {
     assert!(out.err.is_empty(), "{:?}", out.err);
     let (root, wallets, cards) = (id_of(&out, "root"), id_of(&out, "z"), id_of(&out, "y"));
 
-    let found = project.contextualize(&WordEmbedder, "card charges", 0.5).unwrap();
+    let context = project.contextualize(&WordEmbedder, "card charges", 0.5).unwrap();
+    let found = &context.items;
     assert_eq!(found.len(), 1, "a hit on the child does not pull in its parent");
     assert_eq!(found[0].id, cards);
-    let parent = found[0].parent.as_ref().unwrap();
+    assert_eq!(found[0].parent.as_ref(), Some(&root));
+    let parent = &context.units[0];
     assert_eq!((parent.id.as_str(), parent.description.as_str()), (root.as_str(), "payments platform"));
     assert!(found[0].childs.is_empty());
 
-    let found = project.contextualize(&WordEmbedder, "payments platform", 0.5).unwrap();
+    let context = project.contextualize(&WordEmbedder, "payments platform", 0.5).unwrap();
+    let found = &context.items;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id, root);
     assert!(found[0].parent.is_none());
     let mut expected = vec![cards, wallets];
     expected.sort();
-    let childs: Vec<_> = found[0].childs.iter().map(|c| c.id.clone()).collect();
-    assert_eq!(childs, expected, "childs are sorted by id");
+    assert_eq!(found[0].childs, expected, "childs are sorted by id");
 
     let json = serde_json::to_value(&found[0]).unwrap();
     assert!(json["parent"].is_null(), "a root unit has parent: null");

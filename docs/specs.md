@@ -36,18 +36,24 @@ How vectors are computed for `Unit`, `File`, `Document` and `Skill` is defined i
 ```
 >>> GET /api/contextualize?query=<string> <<< 200
 {
-  "items": [{
+  "items": [{ - the found units, best first; every field below bound holds ids only
     id, description, bound,
-    skills: [{id,description}] - skills used by the unit itself
-    parent: {id,description} | null - the direct parent unit
-    childs: [{id,description}] - the direct child units, sorted by id
-    docs: [{id,summary,skills:[{id,description}]}]
-    files: [{id, responsibility, bound, skills:[{id,description}]}]
-  }]
+    skills: [skillId] - skills used by the unit itself
+    parent: unitId | null - the direct parent unit
+    childs: [unitId] - the direct child units, sorted by id
+    docs: [docId]
+    files: [fileId]
+  }],
+  "units": [{id,description}] - parent and child units that are not in items themselves
+  "docs": [{id,summary,skills:[skillId]}]
+  "files": [{id, responsibility, bound, skills:[skillId]}]
+  "skills": [{id,description}]
 }
 ```
 
-Every `skills` field lists only the skills linked to that unit, file or document, not the skills of its contents.
+Nothing is described twice: a unit, document, file or skill is defined once in a root list, and everything else refers to it by id. A parent or child that was itself found is defined by its entry in `items`. The root lists are sorted by id, contain only what is referred to, and are empty arrays when there is nothing to define.
+
+Every `skills` field of a unit, file or document lists only the skills linked to it, not the skills of its contents.
 
 The search stays flat: the hierarchy adds no score and no extra units. `parent` and `childs` only add context to the units that the search returned.
 
@@ -95,16 +101,20 @@ remove_unit - {id} - remove unit and related docs and files and keep only files 
 
 ## Node Expansion
 
-Allows retrieving information on a file to understand what it is connected to (the file might not directly belong to one of the units, but simply exist as a connected element of the graph). Get files in both direction
+Allows retrieving information on one or more files to understand what they are connected to (a file might not directly belong to one of the units, but simply exist as a connected element of the graph). Relations are followed in both directions.
 
 ```
->>> GET /api/expand/file?id={fileId} <<< 200 {
-  "items": [{
-    id, responsibility, bound, linked_summary, direction<in|out>,
-    skills: [{id,description}] - skills used by this file
-  }]
+>>> GET /api/expand/file?id={fileId}[&id={fileId}...] <<< 200 {
+  "items": [{source, target, linked_summary}] - the relations that start or end at a requested file; source and target are file ids
+  "files": [{id, responsibility, bound, skills:[skillId]}] - the requested files and their neighbors
+  "skills": [{id,description}] - the skills used by these files
+  "missing": [fileId] - requested files that do not exist; absent if all exist
 }
+<<< 400 - no id, or an id that is not a project relative path
+<<< 404 - none of the requested files exists
 ```
+
+As in Retrieving Context, `items` hold only references and every relation, file and skill appears once, also a relation between two requested files. The lists are sorted by id.
 
 ## Retrieving the Graph
 
@@ -222,6 +232,7 @@ config:
 * Thin stateless adapter implementing interaction with the Backend API, written in Rust
 * Must run on the client (agent) side and have a stdio interaction interface
 * Logs strictly to stderr (to avoid breaking stdio)
+* Returns backend answers as compact JSON (no indentation) to save agent tokens
 
 ## Configuration
 
@@ -236,7 +247,7 @@ REQUEST_TIMEOUT=
 ## Exported Tools
 
 * contextualize (`GET /api/contextualize`) - find responsibility nodes (Unit), related files, and documents based on a semantic description of the task. Call before starting work on a task. For complex multi-part tasks, split the query into several smaller calls
-* expand_file (`GET /api/expand/file`) - get all neighboring files connected via relatesTo (incoming and outgoing dependencies), their responsibilities (`responsibility`) and boundaries (`bound`). Call before modifying an existing file. 
+* expand_file (`GET /api/expand/file`) - get the given files (input {ids}) and all neighboring files connected via relatesTo (incoming and outgoing dependencies), their responsibilities (`responsibility`) and boundaries (`bound`). Call before modifying existing files, with all of them in one call
 * mutate_graph (`POST /api/mutate`) - perform an batch update of the responsibility graph (creating/updating Unit nodes, files, documents, relations between them, the unit hierarchy, and links to skills). Call after making changes to the codebase. A skill must be created with create_skill before it is linked
 * search_skills (`GET /api/skill?query=<string|null>`) - find the skills relevant to a task (top 3), or list all skills when called without a query. Call before starting work on a task, next to contextualize
 * explain_skill (`GET /api/skill/{id}`) - get the full explanation of a skill. Call when a skill returned by search_skills, contextualize or expand_file applies to the current task

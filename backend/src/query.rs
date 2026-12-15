@@ -1,6 +1,6 @@
 //! Read operations: contextualize ranking, file expansion and the whole graph.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -55,133 +55,176 @@ pub fn rank_units(conn: &Connection, hits: &[Hit]) -> rusqlite::Result<Vec<(Stri
     Ok(ranked)
 }
 
-/// A file in a contextualize unit, with the skills the file itself uses.
+/// A file definition in the root of an answer, with the ids of the skills the file itself uses.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ContextFile {
+pub struct FileDef {
     #[serde(flatten)]
     pub file: FileInfo,
-    pub skills: Vec<SkillRef>,
+    pub skills: Vec<String>,
 }
 
-/// A doc in a contextualize unit, with the skills the doc itself uses.
+/// A doc definition in the root of an answer, with the ids of the skills the doc itself uses.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ContextDoc {
+pub struct DocDef {
     #[serde(flatten)]
     pub doc: DocInfo,
-    pub skills: Vec<SkillRef>,
+    pub skills: Vec<String>,
 }
 
-/// A contextualize result: the unit with its own skills, its direct parent and child units, and all
-/// its files and docs.
+/// A unit found by contextualize. Everything it points at is an id, defined in the root of `Context`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ContextUnit {
     pub id: String,
     pub description: String,
     pub bound: String,
-    pub skills: Vec<SkillRef>,
+    pub skills: Vec<String>,
     /// The direct parent unit; `null` for a root unit.
-    pub parent: Option<UnitRef>,
+    pub parent: Option<String>,
     /// The direct child units, sorted by id.
-    pub childs: Vec<UnitRef>,
-    pub docs: Vec<ContextDoc>,
-    pub files: Vec<ContextFile>,
+    pub childs: Vec<String>,
+    pub docs: Vec<String>,
+    pub files: Vec<String>,
 }
 
-/// The `limit` best units for the hits, each with all of its files and docs and their skills.
+/// The contextualize answer: `items` refer to units, docs, files and skills by id, and each of those
+/// is defined exactly once. The definition lists are sorted by id.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Context {
+    /// The units found, best first.
+    pub items: Vec<ContextUnit>,
+    /// Parent and child units that are not in `items` themselves.
+    pub units: Vec<UnitRef>,
+    pub docs: Vec<DocDef>,
+    pub files: Vec<FileDef>,
+    pub skills: Vec<SkillRef>,
+}
+
+/// Skill definitions collected while building an answer, one per skill.
+#[derive(Default)]
+struct SkillDefs(BTreeMap<String, SkillRef>);
+
+impl SkillDefs {
+    /// The ids of the skills an element uses; remembers their definitions.
+    fn ids_of(&mut self, conn: &Connection, target: SkillTarget, id: &str) -> rusqlite::Result<Vec<String>> {
+        let skills = skills_of(conn, target, id)?;
+        let ids = skills.iter().map(|s| s.id.clone()).collect();
+        self.0.extend(skills.into_iter().map(|s| (s.id.clone(), s)));
+        Ok(ids)
+    }
+
+    fn into_vec(self) -> Vec<SkillRef> {
+        self.0.into_values().collect()
+    }
+}
+
+/// The `limit` best units for the hits, with all of their files and docs and the skills of each.
 /// Ranking is flat: the hierarchy only adds `parent` and `childs` to the units found.
-pub fn units_for_hits(conn: &Connection, hits: &[Hit], limit: usize) -> rusqlite::Result<Vec<ContextUnit>> {
-    let mut out = Vec::new();
+pub fn context_for_hits(conn: &Connection, hits: &[Hit], limit: usize) -> rusqlite::Result<Context> {
+    let mut items = Vec::new();
+    let mut units: BTreeMap<String, UnitRef> = BTreeMap::new();
+    let mut docs: BTreeMap<String, DocDef> = BTreeMap::new();
+    let mut files: BTreeMap<String, FileDef> = BTreeMap::new();
+    let mut skills = SkillDefs::default();
+
     for (id, _score) in rank_units(conn, hits)?.into_iter().take(limit) {
-        if let Some(unit) = store::load_unit_view(conn, &id)? {
-            out.push(enrich(conn, unit)?);
+        let Some(unit) = store::load_unit_view(conn, &id)? else {
+            continue;
+        };
+        let parent = parent_of(conn, &id)?;
+        let childs = childs_of(conn, &id)?;
+        items.push(ContextUnit {
+            skills: skills.ids_of(conn, SkillTarget::Unit, &id)?,
+            id: unit.id,
+            description: unit.description,
+            bound: unit.bound,
+            parent: parent.as_ref().map(|u| u.id.clone()),
+            childs: childs.iter().map(|u| u.id.clone()).collect(),
+            docs: unit.docs.iter().map(|d| d.id.clone()).collect(),
+            files: unit.files.iter().map(|f| f.id.clone()).collect(),
+        });
+        units.extend(parent.into_iter().chain(childs).map(|u| (u.id.clone(), u)));
+        for doc in unit.docs {
+            if !docs.contains_key(&doc.id) {
+                let skills = skills.ids_of(conn, SkillTarget::Doc, &doc.id)?;
+                docs.insert(doc.id.clone(), DocDef { doc, skills });
+            }
+        }
+        for file in unit.files {
+            if !files.contains_key(&file.id) {
+                let skills = skills.ids_of(conn, SkillTarget::File, &file.id)?;
+                files.insert(file.id.clone(), FileDef { file, skills });
+            }
         }
     }
-    Ok(out)
-}
-
-/// Adds skills to the unit, its files and docs, and the unit's direct parent and child units.
-fn enrich(conn: &Connection, unit: UnitView) -> rusqlite::Result<ContextUnit> {
-    let skills = skills_of(conn, SkillTarget::Unit, &unit.id)?;
-    let parent = parent_of(conn, &unit.id)?;
-    let childs = childs_of(conn, &unit.id)?;
-    let mut docs = Vec::with_capacity(unit.docs.len());
-    for doc in unit.docs {
-        let skills = skills_of(conn, SkillTarget::Doc, &doc.id)?;
-        docs.push(ContextDoc { doc, skills });
+    // A found unit is already defined by its item.
+    for item in &items {
+        units.remove(&item.id);
     }
-    let mut files = Vec::with_capacity(unit.files.len());
-    for file in unit.files {
-        let skills = skills_of(conn, SkillTarget::File, &file.id)?;
-        files.push(ContextFile { file, skills });
-    }
-    Ok(ContextUnit {
-        id: unit.id,
-        description: unit.description,
-        bound: unit.bound,
-        skills,
-        parent,
-        childs,
-        docs,
-        files,
+    Ok(Context {
+        items,
+        units: units.into_values().collect(),
+        docs: docs.into_values().collect(),
+        files: files.into_values().collect(),
+        skills: skills.into_vec(),
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Direction {
-    /// The neighbor relates to the requested file (neighbor -> file).
-    In,
-    /// The requested file relates to the neighbor (file -> neighbor).
-    Out,
-}
-
+/// One `relatesTo` edge: the file `source` relates to the file `target`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Neighbor {
-    pub id: String,
-    pub responsibility: String,
-    pub bound: String,
+pub struct FileEdge {
+    pub source: String,
+    pub target: String,
     pub linked_summary: String,
-    pub direction: Direction,
-    /// Skills the neighbor file uses.
-    pub skills: Vec<SkillRef>,
 }
 
-/// Files related to `id` in both directions. `None` if the file does not exist.
-pub fn expand_file(conn: &Connection, id: &str) -> rusqlite::Result<Option<Vec<Neighbor>>> {
-    if !store::exists(conn, Table::Files, id)? {
+/// The expand_file answer: `items` refer to files by id, and each relation, file and skill appears
+/// exactly once, also between two requested files. All lists are sorted by id.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Expansion {
+    /// The relations that start or end at a requested file.
+    pub items: Vec<FileEdge>,
+    /// The requested files and their neighbors.
+    pub files: Vec<FileDef>,
+    pub skills: Vec<SkillRef>,
+    /// Requested files the graph does not have.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+}
+
+/// The given files with the files related to them in both directions. `None` if none of them exists.
+pub fn expand_files(conn: &Connection, ids: &[String]) -> rusqlite::Result<Option<Expansion>> {
+    let mut edges: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut file_ids: BTreeSet<String> = BTreeSet::new();
+    let mut missing: BTreeSet<String> = BTreeSet::new();
+    for id in ids {
+        if !store::exists(conn, Table::Files, id)? {
+            missing.insert(id.clone());
+            continue;
+        }
+        file_ids.insert(id.clone());
+        edges.extend(rows(
+            conn,
+            "SELECT source_id, target_id, summary FROM file_relations WHERE source_id = ?1 OR target_id = ?1",
+            [id],
+            |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)),
+        )?);
+    }
+    if file_ids.is_empty() {
         return Ok(None);
     }
-    let mut items = rows(
-        conn,
-        "SELECT f.id, f.responsibility, f.bound, r.summary FROM file_relations r
-         JOIN files f ON f.id = r.target_id
-         WHERE r.source_id = ?1 ORDER BY f.id",
-        [id],
-        |r| neighbor_row(r, Direction::Out),
-    )?;
-    items.extend(rows(
-        conn,
-        "SELECT f.id, f.responsibility, f.bound, r.summary FROM file_relations r
-         JOIN files f ON f.id = r.source_id
-         WHERE r.target_id = ?1 ORDER BY f.id",
-        [id],
-        |r| neighbor_row(r, Direction::In),
-    )?);
-    for item in &mut items {
-        item.skills = skills_of(conn, SkillTarget::File, &item.id)?;
-    }
-    Ok(Some(items))
-}
+    file_ids.extend(edges.keys().flat_map(|(source, target)| [source.clone(), target.clone()]));
 
-fn neighbor_row(r: &rusqlite::Row<'_>, direction: Direction) -> rusqlite::Result<Neighbor> {
-    Ok(Neighbor {
-        id: r.get(0)?,
-        responsibility: r.get(1)?,
-        bound: r.get(2)?,
-        linked_summary: r.get(3)?,
-        direction,
-        skills: Vec::new(),
-    })
+    let mut skills = SkillDefs::default();
+    let mut files = Vec::with_capacity(file_ids.len());
+    for id in &file_ids {
+        let file = conn.query_row("SELECT id, responsibility, bound FROM files WHERE id = ?1", [id], file_row)?;
+        files.push(FileDef { file, skills: skills.ids_of(conn, SkillTarget::File, id)? });
+    }
+    let items = edges
+        .into_iter()
+        .map(|((source, target), linked_summary)| FileEdge { source, target, linked_summary })
+        .collect();
+    Ok(Some(Expansion { items, files, skills: skills.into_vec(), missing: missing.into_iter().collect() }))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
