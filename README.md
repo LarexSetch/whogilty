@@ -126,7 +126,7 @@ curl -H "Authorization: Bearer token-for-project-a" http://localhost:8080/api/gr
 
 The gateway runs on the agent's machine, not in Docker. Every GitHub release has prebuilt binaries attached:
 `whogilty-mcp-<tag>-<platform>.tar.gz` with a `.sha256` file, for `linux-amd64` (Debian 12+,
-Ubuntu 22.04+), `macos-amd64` and `macos-arm64`. Unpack it and use the absolute path to `whogilty-mcp`.
+Ubuntu 22.04+) and `macos-arm64`. Unpack it and use the absolute path to `whogilty-mcp`.
 On macOS, a downloaded binary may need `xattr -d com.apple.quarantine whogilty-mcp` before the first run.
 
 Or build it from the repository root:
