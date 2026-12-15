@@ -5,3 +5,10 @@
 node_modules/
 /ui/dist
 .env
+
+# Vim
+[._]*.sw[a-p]
+[._]sw[a-p]
+*.un~
+*~
+.netrwhist

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::index::{Hit, Kind};
+use crate::search::{Hit, TargetType};
 use crate::store::{
     self, childs_of, doc_row, file_row, file_neighbors, parent_of, rows, skill_ref_row, skills_of,
     units_containing_doc, units_containing_file, DocInfo, FileInfo, SkillRef, SkillTarget, Table, UnitRef,
@@ -29,14 +29,14 @@ pub fn rank_units(conn: &Connection, hits: &[Hit]) -> rusqlite::Result<Vec<(Stri
         }
     };
     for hit in hits {
-        match hit.kind {
-            Kind::Unit => offer(hit.id.clone(), hit.score),
-            Kind::Doc => {
+        match hit.target {
+            TargetType::Unit => offer(hit.id.clone(), hit.score),
+            TargetType::Doc => {
                 for unit in units_containing_doc(conn, &hit.id)? {
                     offer(unit, hit.score);
                 }
             }
-            Kind::File => {
+            TargetType::File => {
                 for unit in units_containing_file(conn, &hit.id)? {
                     offer(unit, hit.score);
                 }
@@ -46,8 +46,8 @@ pub fn rank_units(conn: &Connection, hits: &[Hit]) -> rusqlite::Result<Vec<(Stri
                     }
                 }
             }
-            // Skills live in their own index and never reach contextualize.
-            Kind::Skill => {}
+            // Contextualize does not search skills.
+            TargetType::Skill => {}
         }
     }
     let mut ranked: Vec<(String, f32)> = best.into_iter().collect();

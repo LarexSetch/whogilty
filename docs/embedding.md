@@ -1,7 +1,9 @@
 # Embedding and Vector Search
 
-Defines how vectors are computed for the vertices in [specs.md](specs.md) and how a search string is matched against
-them. Used by Retrieving Context, Graph Mutation, Searching Skills and the skill endpoints.
+Defines how vectors are computed for the vertices in [domains/unit.md](domains/unit.md) and
+[domains/skill.md](domains/skill.md), and how a search string is matched against them. The vertices in
+[domains/domain.md](domains/domain.md) have no vectors defined yet. Used by the operations in [specs.md](specs.md):
+Retrieving Context, Graph Mutation, Searching Skills and the skill endpoints.
 
 ## Model
 
@@ -30,7 +32,7 @@ vector = embed(source)
 * The unit hierarchy (`parent_id`, set by `link_units`) is not embedded: linking units does not change any vector.
 * For a Skill, only `description` is embedded: `explanation` and `id` do not take part, so a search matches what the
   skill is, not how it is applied.
-* The vector is stored as computed and recomputed on every write of the vertex. Writes that change only edges
+* The vector is stored as computed in its own table (see [domains/vector.md](domains/vector.md)) and recomputed on every write of the vertex. Writes that change only edges
   (link and unlink ops) do not recompute vectors.
 
 ## Search String (input)
@@ -46,17 +48,18 @@ The input is used as given, without any other changes.
 
 In-memory brute-force cosine similarity, the same for every search:
 
-1. Normalize every stored vector and `q` to unit length (a zero vector stays zero).
-2. `score = dot(vector, q)`, which equals cosine similarity for unit vectors. Vectors of another length are skipped.
-3. Keep the hits with `score >= similarityThreshold` (global config value, default `0.35`).
-4. Sort by score descending; equal scores by id ascending.
-5. Take the first `limit` hits.
+1. Take only the vectors of the target types the search asks for.
+2. Normalize every stored vector and `q` to unit length (a zero vector stays zero).
+3. `score = dot(vector, q)`, which equals cosine similarity for unit vectors. Vectors of another length are skipped.
+4. Keep the hits with `score >= similarityThreshold` (global config value, default `0.35`).
+5. Sort by score descending; equal scores by id ascending.
+6. Take the first `limit` hits.
 
-| Search                     | Vertices searched          | limit | Next step                                     |
+| Search                     | Target types               | limit | Next step                                     |
 |----------------------------|----------------------------|-------|-----------------------------------------------|
-| Retrieving Context         | Unit, File, Document       | 15    | aggregation into the top 3 Units (specs.md)    |
-| Searching Skills (`query`) | Skill                      | 3     | returned as is                                |
+| Retrieving Context         | `unit`, `file`, `doc`      | 15    | aggregation into the top 3 Units (specs.md)    |
+| Searching Skills (`query`) | `skill`                    | 3     | returned as is                                |
 
-Skills are kept in their own index: they never appear among the hits of Retrieving Context, and units, files and
-documents never appear in skill search. Each index is updated after every write that changes vectors of its
-vertices.
+All vectors of a project are searched in one in-memory copy of the table, which is reloaded after every write. The
+target types keep the searches apart: skills never appear among the hits of Retrieving Context, and units, files and
+documents never appear in skill search.

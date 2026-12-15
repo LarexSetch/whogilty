@@ -4,8 +4,9 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
-use crate::embed::{passage, Embedder};
-use crate::store::{encode_vector, rows, skill_ref_row, SkillRef};
+use crate::embed::Embedder;
+use crate::search::{self, Source};
+use crate::store::{rows, skill_ref_row, SkillRef};
 
 pub const ID_MIN_LEN: usize = 10;
 pub const ID_MAX_LEN: usize = 200;
@@ -76,20 +77,21 @@ pub fn validate_fields(description: Option<&str>, explanation: Option<&str>) -> 
 }
 
 /// Creates the skill or replaces its description and explanation; its links are kept.
-/// The vector is computed from the description only.
+/// The skill and its vector are saved in one transaction.
 pub fn put(conn: &Connection, embedder: &dyn Embedder, id: &str, description: &str, explanation: &str) -> Result<(), SkillError> {
     validate_id(id)?;
     validate_fields(Some(description), Some(explanation))?;
-    let vector = encode_vector(&embedder.embed(&passage(description))?);
+    let tx = conn.unchecked_transaction()?;
     // An upsert, not INSERT OR REPLACE: replacing the row would cascade-delete its links.
-    conn.execute(
-        "INSERT INTO skills (id, description, explanation, vector) VALUES (?1, ?2, ?3, ?4)
+    tx.execute(
+        "INSERT INTO skills (id, description, explanation) VALUES (?1, ?2, ?3)
          ON CONFLICT(id) DO UPDATE SET
              description = excluded.description,
-             explanation = excluded.explanation,
-             vector = excluded.vector",
-        params![id, description, explanation, vector],
+             explanation = excluded.explanation",
+        params![id, description, explanation],
     )?;
+    search::index(&tx, embedder, Source::Skill { id, description })?;
+    tx.commit()?;
     Ok(())
 }
 

@@ -12,93 +12,20 @@ Example 4: An AI agent starts a task and needs to know how this project expects 
 
 # Storage Structure
 
-## Vertices
+The vertices and edges of the graph are defined per domain:
 
-### Node - Unit
+* [domains/unit.md](domains/unit.md) - `Unit`, `File`, `Document` and their edges: `relatesTo`, `contains`, `involves` (unit hierarchy)
+* [domains/skill.md](domains/skill.md) - `Skill` and its edge `SkillUsed`
+* [domains/vector.md](domains/vector.md) - `Vector`: the search index, one vector per unit, file, document and skill
+* [domains/domain.md](domains/domain.md) - `Domain`, `Context`, `Glossary`, `Entity`, `ValueObject`, `Operation` and their relations (specification only: not stored or served by the backend yet)
 
-```
-Unit
-  id: uuid
-  description: string
-  bound: string
-  parent_id: uuid | null - the parent unit (see Unit Hierarchy)
-  vector: float[]  
-```
-
-### File
-
-```
-File
-  id: string - project relative path
-  responsibility: string - why this file is present and its basic functionality 
-  bound: string - boundary of its implementation (what it must not do)
-  vector: float[]
-```
-
-### Document
-
-```
-Document
-  id: string - project relative path
-  summary: string
-  vector: float[]
-```
-
-### Skill
-
-A reusable way of doing work in the project: a convention, a recipe or a checklist. A skill can be used by units, files and documents, or exist on its own for tasks in general. Skills belong to one project, like all other data.
-
-```
-Skill
-  id: string - defined by the client; latin letters, digits and "-" only, 10 to 200 characters (^[A-Za-z0-9-]{10,200}$)
-  description: string - short info about the skill; non-empty
-  explanation: string - detailed info: when the skill is needed and how to apply it; non-empty
-  vector: float[] - embedding of the description only
-```
-
-How vectors are computed for every vertex is defined in [embedding.md](embedding.md).
-
-## Edges
-
-### File Relations
-
-```
-relatesTo
-  summary: string - describes basics of relation
-```
-
-### Node Contents
-
-```
-contains
-```
-
-### Unit Hierarchy
-
-Links a parent Unit to a child Unit. Units form a tree: a unit has at most one parent and any number of child units, and there are no cycles. The hierarchy is stored as `parent_id` on the child and is not part of any vector.
-
-```
-involves
-```
-
-Removing a parent unit keeps its child units; they only lose their parent.
-
-### Skill Usage
-
-Links a Unit, File or Document to a Skill it uses.
-
-```
-SkillUsed
-  type: unit | file | doc - kind of the vertex that uses the skill
-```
-
-Removing a unit, file or document removes only its `SkillUsed` edges: the skills are kept. A skill without edges is listed in `unlinkedSkills`.
+How vectors are computed for `Unit`, `File`, `Document` and `Skill` is defined in [embedding.md](embedding.md).
 
 # Operations
 
 ## Retrieving Context
 
-1. Performs an in-memory brute-force cosine similarity search (see [embedding.md](embedding.md)) on the `vector` field across all `Unit`, `File`, and `Document` elements (skills do not take part), taking the **top 15** raw hits whose similarity is at least `similarityThreshold` (global config value, default `0.35`).
+1. Performs an in-memory brute-force cosine similarity search (see [embedding.md](embedding.md)) over the vectors with target type `unit`, `file` or `doc` (skills do not take part), taking the **top 15** raw hits whose similarity is at least `similarityThreshold` (global config value, default `0.35`).
 2. Then, based on the selected data, aggregation into Units takes place:
    1. Traverses relations up to the Unit (max depth: 2), following `relatesTo` edges in **both directions** (incoming and outgoing).
    2. Each hit assigns a candidate score to the reached Unit: `raw_score * 1.0` for direct hits (the Unit itself or its directly contained File/Document) and `raw_score * 0.8` for 2-hop hits (via `relatesTo`).

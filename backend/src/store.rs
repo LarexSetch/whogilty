@@ -12,19 +12,16 @@ CREATE TABLE IF NOT EXISTS units (
     id          TEXT PRIMARY KEY,
     description TEXT NOT NULL,
     bound       TEXT NOT NULL,
-    vector      BLOB NOT NULL,
     parent_id   TEXT REFERENCES units(id) ON DELETE SET NULL
 );
 CREATE TABLE IF NOT EXISTS files (
     id             TEXT PRIMARY KEY,
     responsibility TEXT NOT NULL,
-    bound          TEXT NOT NULL,
-    vector         BLOB NOT NULL
+    bound          TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS docs (
     id      TEXT PRIMARY KEY,
-    summary TEXT NOT NULL,
-    vector  BLOB NOT NULL
+    summary TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS unit_files (
     unit_id TEXT NOT NULL REFERENCES units(id) ON DELETE CASCADE,
@@ -49,8 +46,7 @@ CREATE INDEX IF NOT EXISTS file_relations_by_target ON file_relations(target_id)
 CREATE TABLE IF NOT EXISTS skills (
     id          TEXT PRIMARY KEY,
     description TEXT NOT NULL,
-    explanation TEXT NOT NULL,
-    vector      BLOB NOT NULL
+    explanation TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS unit_skills (
     skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
@@ -70,10 +66,30 @@ CREATE TABLE IF NOT EXISTS doc_skills (
     PRIMARY KEY (skill_id, doc_id)
 );
 CREATE INDEX IF NOT EXISTS doc_skills_by_doc ON doc_skills(doc_id);
+-- One vector per searchable element. target_id may point into any element table, so there is no
+-- foreign key: the triggers below remove the vector of a deleted element.
+CREATE TABLE IF NOT EXISTS vectors (
+    target_type TEXT NOT NULL,
+    target_id   TEXT NOT NULL,
+    vector      BLOB NOT NULL,
+    PRIMARY KEY (target_type, target_id)
+);
+CREATE TRIGGER IF NOT EXISTS units_drop_vector AFTER DELETE ON units BEGIN
+    DELETE FROM vectors WHERE target_type = 'unit' AND target_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS files_drop_vector AFTER DELETE ON files BEGIN
+    DELETE FROM vectors WHERE target_type = 'file' AND target_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS docs_drop_vector AFTER DELETE ON docs BEGIN
+    DELETE FROM vectors WHERE target_type = 'doc' AND target_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS skills_drop_vector AFTER DELETE ON skills BEGIN
+    DELETE FROM vectors WHERE target_type = 'skill' AND target_id = OLD.id;
+END;
 "#;
 
 /// The schema version `init` leaves the database at.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FileInfo {
@@ -177,12 +193,22 @@ fn init(conn: &Connection) -> Result<()> {
 }
 
 /// Brings databases created by older versions up to `SCHEMA_VERSION`. `CREATE TABLE IF NOT EXISTS`
-/// does not change existing tables, so new columns are added here. Safe to run on every open.
+/// does not change existing tables, so column changes are made here. Safe to run on every open.
 fn migrate(conn: &Connection) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     // Version 3: the unit hierarchy.
     if !has_column(&tx, "units", "parent_id")? {
         tx.execute_batch("ALTER TABLE units ADD COLUMN parent_id TEXT REFERENCES units(id) ON DELETE SET NULL;")?;
+    }
+    // Version 4: vectors move from the element tables into their own table.
+    for (table, target_type) in [("units", "unit"), ("files", "file"), ("docs", "doc"), ("skills", "skill")] {
+        if has_column(&tx, table, "vector")? {
+            tx.execute_batch(&format!(
+                "INSERT OR REPLACE INTO vectors (target_type, target_id, vector)
+                     SELECT '{target_type}', id, vector FROM {table};
+                 ALTER TABLE {table} DROP COLUMN vector;"
+            ))?;
+        }
     }
     tx.execute_batch(&format!(
         "CREATE INDEX IF NOT EXISTS units_by_parent ON units(parent_id);

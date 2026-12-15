@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::embed::{passage, Embedder};
-use crate::store::{ancestors, encode_vector, exists, normalize_path, SkillTarget, Table};
+use crate::embed::Embedder;
+use crate::search::{self, Source};
+use crate::store::{ancestors, exists, normalize_path, SkillTarget, Table};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OpOk {
@@ -243,11 +244,11 @@ fn apply_op(
         Op::CreateUnit { description, bound } => {
             require("description", description)?;
             let id = Uuid::new_v4().to_string();
-            let vector = embed_parts(embedder, &[description.as_str(), bound.as_str()])?;
             conn.execute(
-                "INSERT INTO units (id, description, bound, vector) VALUES (?1, ?2, ?3, ?4)",
-                params![id, description, bound, vector],
+                "INSERT INTO units (id, description, bound) VALUES (?1, ?2, ?3)",
+                params![id, description, bound],
             )?;
+            search::index(conn, embedder, Source::Unit { id: &id, description, bound })?;
             Some(id)
         }
         Op::UpdateUnit { id, description, bound } => {
@@ -263,37 +264,36 @@ fn apply_op(
             let description = description.clone().unwrap_or(current_description);
             let bound = bound.clone().unwrap_or(current_bound);
             require("description", &description)?;
-            let vector = embed_parts(embedder, &[description.as_str(), bound.as_str()])?;
             conn.execute(
-                "UPDATE units SET description = ?2, bound = ?3, vector = ?4 WHERE id = ?1",
-                params![id, description, bound, vector],
+                "UPDATE units SET description = ?2, bound = ?3 WHERE id = ?1",
+                params![id, description, bound],
             )?;
+            search::index(conn, embedder, Source::Unit { id, description: &description, bound: &bound })?;
             Some(id.clone())
         }
         Op::ReplaceFile { id, responsibility, bound } => {
             let id = normalize_path(id)?;
             require("responsibility", responsibility)?;
-            let vector = embed_parts(embedder, &[id.as_str(), responsibility.as_str(), bound.as_str()])?;
             // An upsert, not INSERT OR REPLACE: replacing the row would cascade-delete its edges.
             conn.execute(
-                "INSERT INTO files (id, responsibility, bound, vector) VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO files (id, responsibility, bound) VALUES (?1, ?2, ?3)
                  ON CONFLICT(id) DO UPDATE SET
                      responsibility = excluded.responsibility,
-                     bound = excluded.bound,
-                     vector = excluded.vector",
-                params![id, responsibility, bound, vector],
+                     bound = excluded.bound",
+                params![id, responsibility, bound],
             )?;
+            search::index(conn, embedder, Source::File { id: &id, responsibility, bound })?;
             Some(id)
         }
         Op::ReplaceDoc { id, summary } => {
             let id = normalize_path(id)?;
             require("summary", summary)?;
-            let vector = embed_parts(embedder, &[id.as_str(), summary.as_str()])?;
             conn.execute(
-                "INSERT INTO docs (id, summary, vector) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(id) DO UPDATE SET summary = excluded.summary, vector = excluded.vector",
-                params![id, summary, vector],
+                "INSERT INTO docs (id, summary) VALUES (?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET summary = excluded.summary",
+                params![id, summary],
             )?;
+            search::index(conn, embedder, Source::Doc { id: &id, summary })?;
             Some(id)
         }
         Op::LinkFileToUnit { unit_id, unit_opid, file_id } => {
@@ -484,10 +484,4 @@ fn require(field: &str, value: &str) -> Result<()> {
         bail!("{field} must not be empty");
     }
     Ok(())
-}
-
-/// Embeds the text fields joined with newlines, as a passage.
-fn embed_parts(embedder: &dyn Embedder, parts: &[&str]) -> Result<Vec<u8>> {
-    let vector = embedder.embed(&passage(&parts.join("\n"))).context("computing embedding")?;
-    Ok(encode_vector(&vector))
 }
