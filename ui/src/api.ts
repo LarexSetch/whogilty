@@ -2,6 +2,8 @@ export interface FileInfo {
   id: string;
   responsibility: string;
   bound: string;
+  /** True without any code link to the domain, otherwise left out; also missing from older backends. */
+  no_context?: boolean;
 }
 
 export interface DocInfo {
@@ -15,6 +17,8 @@ export interface UnitView {
   bound: string;
   /** The parent unit; null for a root unit. Missing from backends without the unit hierarchy. */
   parentId?: string | null;
+  /** The same as in `FileInfo`. */
+  no_context?: boolean;
   docs: DocInfo[];
   files: FileInfo[];
 }
@@ -54,6 +58,51 @@ export interface SkillRelation {
   type: "unit" | "file" | "doc";
   skillId: string;
   targetId: string;
+}
+
+export type DomainKind = "domain" | "context" | "glossary" | "entity" | "value_object" | "operation";
+export type DomainAccess = "read" | "mutate";
+export type DomainCardinality = "has_one" | "has_many" | "many_to_many";
+
+export interface DomainNodeInput {
+  kind: DomainKind;
+  name: string;
+  description: string;
+  /** The owner of a term or operation, or the parent of a domain; null for none. */
+  parentId: string | null;
+}
+
+export interface DomainNode extends DomainNodeInput {
+  id: string;
+}
+
+/** A stored relation. Subdomains, terms and operations follow from `parentId` instead. */
+export interface DomainRelation {
+  sourceId: string;
+  targetId: string;
+  type: "spans" | "contains" | "targets" | "associations";
+  /** Only for `targets`. */
+  access?: DomainAccess;
+  /** Only for `associations`. */
+  cardinality?: DomainCardinality;
+}
+
+/** A link from a unit or file to a domain node. */
+export interface DomainCodeLink {
+  nodeId: string;
+  type: "unit" | "file";
+  targetId: string;
+  relation: "implements" | "works_with" | "relates";
+  summary: string;
+}
+
+export interface DomainGraph {
+  nodes: DomainNode[];
+  relations: DomainRelation[];
+  links: DomainCodeLink[];
+  /** The linked units and files. */
+  units: { id: string; description: string }[];
+  files: { id: string; responsibility: string }[];
 }
 
 /** Skill id rule from the spec: latin letters, digits and "-", 10 to 200 characters. */
@@ -126,4 +175,43 @@ export function putSkill(token: string, skill: Skill): Promise<void> {
 /** Removes the skill with its links; an unknown id also succeeds (204). */
 export function deleteSkill(token: string, id: string): Promise<void> {
   return request<void>(token, "DELETE", skillPath(id));
+}
+
+const domainNodePath = (id: string) => `/api/domain/node/${encodeURIComponent(id)}`;
+
+export function fetchDomainGraph(token: string): Promise<DomainGraph> {
+  return request<DomainGraph>(token, "GET", "/api/domain/graph");
+}
+
+/** Creates a node and returns its id (201). */
+export async function createDomainNode(token: string, node: DomainNodeInput): Promise<string> {
+  return (await request<{ id: string }>(token, "POST", "/api/domain/node", node)).id;
+}
+
+/** Replaces all fields of the node (204); without the current `parentId` it loses its owner. */
+export function replaceDomainNode(token: string, id: string, node: DomainNodeInput): Promise<void> {
+  return request<void>(token, "PUT", domainNodePath(id), node);
+}
+
+/** Removes the node with its relations and code links; nodes it owned stay without an owner (204). */
+export function deleteDomainNode(token: string, id: string): Promise<void> {
+  return request<void>(token, "DELETE", domainNodePath(id));
+}
+
+/** Creates or replaces a relation (204); its type follows from the kinds of both nodes. */
+export function putDomainRelation(token: string, relation: Omit<DomainRelation, "type">): Promise<void> {
+  const { sourceId, targetId, access, cardinality } = relation;
+  return request<void>(token, "PUT", "/api/domain/relation", { sourceId, targetId, access, cardinality });
+}
+
+export function deleteDomainRelation(token: string, sourceId: string, targetId: string): Promise<void> {
+  return request<void>(token, "DELETE", `/api/domain/relation?${new URLSearchParams({ sourceId, targetId })}`);
+}
+
+/** Removes a link from a unit or file to a domain node. Both ends stay. */
+export async function unlinkDomain(token: string, { nodeId, type, targetId }: DomainCodeLink): Promise<void> {
+  const ops = [{ opid: "unlink", op: "unlink_domain", nodeId, type, targetId }];
+  // A refused op does not fail the request: the reply is 206 with the error inside.
+  const reply = await request<{ err?: { opid: string; msg: string }[] }>(token, "POST", "/api/mutate", { ops });
+  if (reply.err?.length) throw new Error(reply.err.map((e) => e.msg).join("; "));
 }

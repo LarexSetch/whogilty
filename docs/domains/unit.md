@@ -59,3 +59,11 @@ involves
 ```
 
 Removing a parent unit keeps its child units; they only lose their parent.
+
+### Code Links
+
+Link a Unit or File to nodes of the domain graph, see [domain.md](domain.md#5-code-links).
+
+A unit or file without any code link has `no_context: true` in the answers; with a link the field is left out. The flag is
+computed from the links on every read and is not stored. Only the element's own links count: a file does not inherit the links
+of its unit, nor a unit those of its files.

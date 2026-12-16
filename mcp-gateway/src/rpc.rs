@@ -11,11 +11,15 @@ const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", 
 
 const INSTRUCTIONS: &str = "\
 Whogilty stores the responsibility graph of this codebase: units (areas of responsibility), \
-files and docs, with each file's responsibility and bound (what it must not do), and skills: reusable ways of doing work in this project.
+files and docs, with each file's responsibility and bound (what it must not do), skills: reusable ways of doing work in this project, and the business domain the code is linked to.
 - Before starting a task, call contextualize and search_skills. Split complex tasks into several smaller queries.
+- When the task is worded in business terms, call search_domain first, then expand_domain with the relevant nodes to find the linked code.
 - When a skill applies to the task, call explain_skill and follow it.
 - Before modifying existing files, call expand_file once with all of them and respect the bounds of them and their neighbors.
 - After changing the codebase, call mutate_graph once with all updates, so the graph matches the code.
+- In the same call, link the changed units and files to the domain nodes they implement or use (link_domain), if there are any.
+- When a file or doc was moved or renamed, use rename_file or rename_doc instead of removing and creating it, so its links are kept.
+- You cannot change the domain. If it looks wrong or incomplete, tell the user.
 - Record a new reusable way of working with create_skill, then link it with mutate_graph.";
 
 pub const PARSE_ERROR: i64 = -32700;

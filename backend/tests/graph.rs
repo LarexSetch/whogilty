@@ -233,7 +233,7 @@ fn contextualize_defines_everything_once_in_the_root() {
     assert_eq!(
         item(&cards),
         json!({
-            "id": cards, "description": "billing cards", "bound": "", "skills": ["money-rounding"], "parent": parent,
+            "id": cards, "description": "billing cards", "bound": "", "no_context": true, "skills": ["money-rounding"], "parent": parent,
             "childs": [], "docs": ["docs/money.md"], "files": ["src/card.rs", "src/money.rs"]
         })
     );
@@ -243,8 +243,8 @@ fn contextualize_defines_everything_once_in_the_root() {
     assert_eq!(
         json["files"],
         json!([
-            {"id": "src/card.rs", "responsibility": "cards", "bound": "", "skills": []},
-            {"id": "src/money.rs", "responsibility": "amounts", "bound": "pure", "skills": ["money-rounding"]}
+            {"id": "src/card.rs", "responsibility": "cards", "bound": "", "no_context": true, "skills": []},
+            {"id": "src/money.rs", "responsibility": "amounts", "bound": "pure", "no_context": true, "skills": ["money-rounding"]}
         ])
     );
     assert_eq!(json["skills"], json!([{"id": "money-rounding", "description": "round money"}]));
@@ -265,8 +265,8 @@ fn expand_files_defines_everything_once() {
             {"source": "src/money.rs", "target": "src/card.rs", "linked_summary": "reads limits"}
         ],
         "files": [
-            {"id": "src/card.rs", "responsibility": "cards", "bound": "", "skills": []},
-            {"id": "src/money.rs", "responsibility": "amounts", "bound": "pure", "skills": ["money-rounding"]}
+            {"id": "src/card.rs", "responsibility": "cards", "bound": "", "no_context": true, "skills": []},
+            {"id": "src/money.rs", "responsibility": "amounts", "bound": "pure", "no_context": true, "skills": ["money-rounding"]}
         ],
         "skills": [{"id": "money-rounding", "description": "round money"}]
     });
