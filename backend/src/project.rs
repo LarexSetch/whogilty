@@ -7,24 +7,21 @@ use anyhow::{anyhow, Context, Result};
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::domain::{self, DomainError, DomainExpansion, DomainGraph, DomainHits, NodeInput};
 use crate::embed::{self, Embedder};
 use crate::mutate::{self, MutateOutcome};
 use crate::query::{self, Context as UnitContext, Expansion, Graph};
-use crate::search::{Hit, Searcher, TargetType};
+use crate::search::{Searcher, TargetType};
 use crate::skill::{self, Skill, SkillError};
 use crate::store::{self, SkillRef};
 
 /// Raw vector hits taken before grouping them into units.
 pub const RAW_HITS: usize = 15;
-/// What contextualize searches; skills and domain nodes are not part of it.
+/// What contextualize searches; skills have their own search.
 const CONTEXT_TARGETS: &[TargetType] = &[TargetType::Unit, TargetType::File, TargetType::Doc];
 /// Units returned by contextualize.
 pub const TOP_UNITS: usize = 3;
 /// Skills returned by a skill search with a query.
 pub const TOP_SKILLS: usize = 3;
-/// Nodes found by a domain search, without their neighbours.
-pub const TOP_DOMAIN_NODES: usize = 5;
 
 pub struct Project {
     pub name: String,
@@ -56,7 +53,12 @@ impl Project {
     }
 
     pub fn contextualize(&self, embedder: &dyn Embedder, text: &str, threshold: f32) -> Result<UnitContext> {
-        let hits = self.search(embedder, text, CONTEXT_TARGETS, threshold, RAW_HITS)?;
+        let query_vector = embedder.embed(&embed::query(text)).context("computing query embedding")?;
+        let hits = self
+            .searcher
+            .read()
+            .map_err(|_| anyhow!("searcher lock poisoned"))?
+            .search(&query_vector, CONTEXT_TARGETS, threshold, RAW_HITS);
         let conn = self.conn()?;
         Ok(query::context_for_hits(&conn, &hits, TOP_UNITS)?)
     }
@@ -87,8 +89,15 @@ impl Project {
         let Some(text) = text else {
             return Ok(skill::list(&*self.conn()?)?);
         };
-        let hits = self.search(embedder, text, &[TargetType::Skill], threshold, TOP_SKILLS)?;
-        let ids: Vec<String> = hits.into_iter().map(|hit| hit.id).collect();
+        let query_vector = embedder.embed(&embed::query(text)).context("computing query embedding")?;
+        let ids: Vec<String> = self
+            .searcher
+            .read()
+            .map_err(|_| anyhow!("searcher lock poisoned"))?
+            .search(&query_vector, &[TargetType::Skill], threshold, TOP_SKILLS)
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect();
         Ok(skill::refs(&*self.conn()?, &ids)?)
     }
 
@@ -111,73 +120,6 @@ impl Project {
             self.reload_searcher(&conn)?;
         }
         Ok(())
-    }
-
-    pub fn domain_graph(&self) -> Result<DomainGraph> {
-        Ok(domain::graph(&*self.conn()?)?)
-    }
-
-    /// The best `TOP_DOMAIN_NODES` domain nodes at or above `threshold`, with their neighbours.
-    pub fn search_domain(&self, embedder: &dyn Embedder, text: &str, threshold: f32) -> Result<DomainHits> {
-        let hits = self.search(embedder, text, &[TargetType::Domain], threshold, TOP_DOMAIN_NODES)?;
-        let ids: Vec<String> = hits.into_iter().map(|hit| hit.id).collect();
-        Ok(domain::hits(&*self.conn()?, &ids)?)
-    }
-
-    pub fn expand_domain(&self, ids: &[String]) -> Result<Option<DomainExpansion>> {
-        Ok(domain::expand(&*self.conn()?, ids)?)
-    }
-
-    /// Creates a domain node, refreshes the searcher and returns the new id.
-    pub fn create_domain_node(&self, embedder: &dyn Embedder, input: NodeInput<'_>) -> Result<String, DomainError> {
-        let conn = self.conn()?;
-        let id = domain::create(&conn, embedder, input)?;
-        self.reload_searcher(&conn)?;
-        Ok(id)
-    }
-
-    pub fn replace_domain_node(&self, embedder: &dyn Embedder, id: &str, input: NodeInput<'_>) -> Result<(), DomainError> {
-        let conn = self.conn()?;
-        domain::replace(&conn, embedder, id, input)?;
-        self.reload_searcher(&conn)?;
-        Ok(())
-    }
-
-    /// Removes a domain node with its relations. An unknown id is not an error.
-    pub fn delete_domain_node(&self, id: &str) -> Result<()> {
-        let conn = self.conn()?;
-        if domain::delete(&conn, id)? {
-            self.reload_searcher(&conn)?;
-        }
-        Ok(())
-    }
-
-    pub fn put_domain_relation(
-        &self,
-        source_id: &str,
-        target_id: &str,
-        access: Option<&str>,
-        cardinality: Option<&str>,
-    ) -> Result<(), DomainError> {
-        domain::put_relation(&*self.conn()?, source_id, target_id, access, cardinality)
-    }
-
-    pub fn delete_domain_relation(&self, source_id: &str, target_id: &str) -> Result<()> {
-        Ok(domain::delete_relation(&*self.conn()?, source_id, target_id)?)
-    }
-
-    /// Embeds the search text and returns the best hits of the given types.
-    fn search(
-        &self,
-        embedder: &dyn Embedder,
-        text: &str,
-        targets: &[TargetType],
-        threshold: f32,
-        limit: usize,
-    ) -> Result<Vec<Hit>> {
-        let query_vector = embedder.embed(&embed::query(text)).context("computing query embedding")?;
-        let searcher = self.searcher.read().map_err(|_| anyhow!("searcher lock poisoned"))?;
-        Ok(searcher.search(&query_vector, targets, threshold, limit))
     }
 
     fn reload_searcher(&self, conn: &Connection) -> Result<()> {

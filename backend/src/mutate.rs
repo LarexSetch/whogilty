@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::embed::Embedder;
 use crate::search::{self, Source};
-use crate::store::{ancestors, exists, normalize_path, CodeTarget, LinkRelation, SkillTarget, Table};
+use crate::store::{ancestors, exists, normalize_path, SkillTarget, Table};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OpOk {
@@ -56,16 +56,6 @@ enum Op {
     ReplaceDoc {
         id: String,
         summary: String,
-    },
-    RenameFile {
-        id: String,
-        #[serde(rename = "newId")]
-        new_id: String,
-    },
-    RenameDoc {
-        id: String,
-        #[serde(rename = "newId")]
-        new_id: String,
     },
     LinkFileToUnit {
         #[serde(rename = "unitId")]
@@ -125,13 +115,6 @@ enum Op {
     UnlinkSkill(SkillLink),
     LinkUnits(UnitLinks),
     UnlinkUnits(UnitLinks),
-    LinkDomain {
-        #[serde(flatten)]
-        ends: DomainLink,
-        relation: LinkRelation,
-        summary: String,
-    },
-    UnlinkDomain(DomainLink),
 }
 
 /// A parent unit and the child units to link to it or unlink from it.
@@ -151,20 +134,6 @@ struct SkillLink {
     skill_id: String,
     #[serde(rename = "type")]
     target: SkillTarget,
-    #[serde(rename = "targetId")]
-    target_id: Option<String>,
-    /// Only with type unit: the opid of a create_unit anywhere in the batch.
-    #[serde(rename = "unitOpid")]
-    unit_opid: Option<String>,
-}
-
-/// The two ends of a code link: a domain node, and a unit or file.
-#[derive(Debug, Deserialize)]
-struct DomainLink {
-    #[serde(rename = "nodeId")]
-    node_id: String,
-    #[serde(rename = "type")]
-    target: CodeTarget,
     #[serde(rename = "targetId")]
     target_id: Option<String>,
     /// Only with type unit: the opid of a create_unit anywhere in the batch.
@@ -327,35 +296,6 @@ fn apply_op(
             search::index(conn, embedder, Source::Doc { id: &id, summary })?;
             Some(id)
         }
-        Op::RenameFile { id, new_id } => {
-            let (id, new_id) = (normalize_path(id)?, normalize_path(new_id)?);
-            if needs_rename(conn, Table::Files, "file", &id, &new_id)? {
-                let (responsibility, bound): (String, String) =
-                    conn.query_row("SELECT responsibility, bound FROM files WHERE id = ?1", [&id], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
-                    })?;
-                conn.execute(
-                    "INSERT INTO files (id, responsibility, bound) VALUES (?1, ?2, ?3)",
-                    params![new_id, responsibility, bound],
-                )?;
-                move_edges(conn, FILE_EDGES, &id, &new_id)?;
-                conn.execute("DELETE FROM files WHERE id = ?1", [&id])?;
-                let source = Source::File { id: &new_id, responsibility: &responsibility, bound: &bound };
-                search::index(conn, embedder, source)?;
-            }
-            Some(new_id)
-        }
-        Op::RenameDoc { id, new_id } => {
-            let (id, new_id) = (normalize_path(id)?, normalize_path(new_id)?);
-            if needs_rename(conn, Table::Docs, "doc", &id, &new_id)? {
-                let summary: String = conn.query_row("SELECT summary FROM docs WHERE id = ?1", [&id], |r| r.get(0))?;
-                conn.execute("INSERT INTO docs (id, summary) VALUES (?1, ?2)", params![new_id, summary])?;
-                move_edges(conn, DOC_EDGES, &id, &new_id)?;
-                conn.execute("DELETE FROM docs WHERE id = ?1", [&id])?;
-                search::index(conn, embedder, Source::Doc { id: &new_id, summary: &summary })?;
-            }
-            Some(new_id)
-        }
         Op::LinkFileToUnit { unit_id, unit_opid, file_id } => {
             let unit = resolve_unit(created, unit_id, unit_opid)?;
             let file = normalize_path(file_id)?;
@@ -448,7 +388,7 @@ fn apply_op(
             Some(id.clone())
         }
         Op::LinkSkill(link) => {
-            let target = resolve_target(created, link.target == SkillTarget::Unit, &link.target_id, &link.unit_opid)?;
+            let target = resolve_skill_target(created, link)?;
             ensure(conn, Table::Skills, "skill", &link.skill_id)?;
             ensure(conn, link.target.table(), link.target.label(), &target)?;
             let (table, column) = link.target.link_table();
@@ -490,7 +430,7 @@ fn apply_op(
         }
         Op::UnlinkSkill(link) => {
             // A link that does not exist is not an error: there is nothing to remove.
-            let target = resolve_target(created, link.target == SkillTarget::Unit, &link.target_id, &link.unit_opid)?;
+            let target = resolve_skill_target(created, link)?;
             let (table, column) = link.target.link_table();
             conn.execute(
                 &format!("DELETE FROM {table} WHERE skill_id = ?1 AND {column} = ?2"),
@@ -498,83 +438,22 @@ fn apply_op(
             )?;
             None
         }
-        Op::LinkDomain { ends, relation, summary } => {
-            require("summary", summary)?;
-            let target = resolve_target(created, ends.target == CodeTarget::Unit, &ends.target_id, &ends.unit_opid)?;
-            ensure(conn, Table::DomainNodes, "domain node", &ends.node_id)?;
-            ensure(conn, ends.target.table(), ends.target.label(), &target)?;
-            let (table, column) = ends.target.link_table();
-            conn.execute(
-                &format!(
-                    "INSERT INTO {table} (node_id, {column}, relation, summary) VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(node_id, {column}) DO UPDATE SET
-                         relation = excluded.relation,
-                         summary = excluded.summary"
-                ),
-                params![ends.node_id, target, relation.label(), summary],
-            )?;
-            None
-        }
-        Op::UnlinkDomain(ends) => {
-            // A link that does not exist is not an error: there is nothing to remove.
-            let target = resolve_target(created, ends.target == CodeTarget::Unit, &ends.target_id, &ends.unit_opid)?;
-            let (table, column) = ends.target.link_table();
-            conn.execute(
-                &format!("DELETE FROM {table} WHERE node_id = ?1 AND {column} = ?2"),
-                params![ends.node_id, target],
-            )?;
-            None
-        }
     };
     Ok(id)
 }
 
-/// Every column with a foreign key to `files` and to `docs`, as (table, column). A rename moves these
-/// edges to the new id; an edge missing here would be deleted with the old row (ON DELETE CASCADE).
-/// A table that gets such a foreign key must be added here; `backend/tests/rename.rs` checks it.
-const FILE_EDGES: &[(&str, &str)] = &[
-    ("unit_files", "file_id"),
-    ("file_relations", "source_id"),
-    ("file_relations", "target_id"),
-    ("file_skills", "file_id"),
-    ("file_domain_links", "file_id"),
-];
-const DOC_EDGES: &[(&str, &str)] = &[("unit_docs", "doc_id"), ("doc_skills", "doc_id")];
-
-/// Checks the ids of a rename. False if they are equal, so there is nothing to do.
-fn needs_rename(conn: &Connection, table: Table, label: &str, id: &str, new_id: &str) -> Result<bool> {
-    ensure(conn, table, label, id)?;
-    if id == new_id {
-        return Ok(false);
+/// The id of the unit, file or doc a skill link points to.
+fn resolve_skill_target(created: &Created, link: &SkillLink) -> Result<String> {
+    match link.target {
+        SkillTarget::Unit => resolve_unit(created, &link.target_id, &link.unit_opid),
+        SkillTarget::File | SkillTarget::Doc => {
+            if link.unit_opid.is_some() {
+                bail!("unitOpid is allowed only with type unit");
+            }
+            let raw = link.target_id.as_deref().ok_or_else(|| anyhow!("targetId is required"))?;
+            normalize_path(raw)
+        }
     }
-    if exists(conn, table, new_id).context("checking existence")? {
-        bail!("{label} '{new_id}' already exists: call rename_{label} before replace_{label}");
-    }
-    Ok(true)
-}
-
-/// Points the edges of `id` to `new_id`. Both rows must exist: the foreign keys have no ON UPDATE CASCADE.
-fn move_edges(conn: &Connection, edges: &[(&str, &str)], id: &str, new_id: &str) -> Result<()> {
-    for (table, column) in edges {
-        conn.execute(&format!("UPDATE {table} SET {column} = ?2 WHERE {column} = ?1"), [id, new_id])?;
-    }
-    Ok(())
-}
-
-/// The id of the unit, file or doc a skill or code link points to.
-fn resolve_target(
-    created: &Created,
-    is_unit: bool,
-    target_id: &Option<String>,
-    unit_opid: &Option<String>,
-) -> Result<String> {
-    if is_unit {
-        return resolve_unit(created, target_id, unit_opid);
-    }
-    if unit_opid.is_some() {
-        bail!("unitOpid is allowed only with type unit");
-    }
-    normalize_path(target_id.as_deref().ok_or_else(|| anyhow!("targetId is required"))?)
 }
 
 fn resolve_unit(created: &Created, unit_id: &Option<String>, unit_opid: &Option<String>) -> Result<String> {

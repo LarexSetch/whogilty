@@ -45,8 +45,7 @@ body {
 }
 
 button,
-input,
-select {
+input {
   font: inherit;
   padding: 5px 10px;
   border: 1px solid #d0d7de;
@@ -77,35 +76,8 @@ button.primary:hover:not(:disabled) {
   background: #1a5fcc;
 }
 
-button.danger {
-  color: #d1242f;
-}
-
 #filter {
   width: 280px;
-}
-
-.pages {
-  display: flex;
-}
-
-.pages button {
-  border-radius: 0;
-  margin-left: -1px;
-}
-
-.pages button:first-child {
-  border-radius: 6px 0 0 6px;
-}
-
-.pages button:last-child {
-  border-radius: 0 6px 6px 0;
-}
-
-.pages button[aria-current="page"] {
-  color: #ffffff;
-  background: #1f6feb;
-  border-color: #1a5fcc;
 }
 
 main {
@@ -146,7 +118,7 @@ main {
   display: grid;
 }
 
-.graph-page {
+#graph-page {
   grid-template-columns: 1fr 340px;
 }
 
@@ -155,35 +127,13 @@ main {
   background: #ffffff;
 }
 
-.canvas {
-  grid-column: 1;
-  grid-row: 1;
+#cy {
   min-width: 0;
   min-height: 0;
   background: #ffffff;
 }
 
-.canvas-message {
-  grid-column: 1;
-  grid-row: 1;
-  align-self: center;
-  justify-self: center;
-  z-index: 1;
-  pointer-events: none;
-}
-
-.canvas-action {
-  grid-column: 1;
-  grid-row: 1;
-  align-self: start;
-  justify-self: start;
-  margin: 12px;
-  z-index: 1;
-}
-
-.details {
-  grid-column: 2;
-  grid-row: 1;
+#details {
   overflow: auto;
   padding: 16px;
   border-left: 1px solid #d0d7de;
@@ -191,7 +141,7 @@ main {
   font-size: 14px;
 }
 
-.details h2 {
+#details h2 {
   margin: 0 0 12px;
   font-size: 16px;
 }
@@ -213,19 +163,6 @@ main {
   overflow-wrap: anywhere;
 }
 
-.warning {
-  margin: 0 0 12px;
-  color: #9a6700;
-  overflow-wrap: anywhere;
-}
-
-.code-link button {
-  display: block;
-  margin: 2px 0 8px;
-  padding: 2px 8px;
-  font-size: 12px;
-}
-
 .field ul {
   margin: 4px 0 0;
   padding-left: 18px;
@@ -235,8 +172,6 @@ main {
 .legend {
   position: absolute;
   left: 12px;
-  right: 352px;
-  width: fit-content;
   bottom: 12px;
   display: flex;
   flex-wrap: wrap;
@@ -272,75 +207,6 @@ main {
   border-top: 3px solid;
 }
 .line.involve { border-color: #3d6fd8; }
-.line.owner { border-color: #57606a; }
-.line.relation { border-color: #8c959f; border-top-width: 1px; }
-
-/* Node kinds of the Domain page; the same colors and shapes as in domain.ts. */
-.shape {
-  width: 18px;
-  height: 12px;
-  margin-right: 4px;
-  vertical-align: middle;
-}
-
-.shape.domain { fill: #dbe7ff; stroke: #3d6fd8; }
-.shape.context { fill: #d3f1f0; stroke: #1b7c83; }
-.shape.glossary { fill: #f1e6fb; stroke: #8250df; }
-.shape.entity { fill: #e3f4e8; stroke: #2f8f4e; }
-.shape.value_object { fill: #fff4d6; stroke: #c08a00; }
-.shape.operation { fill: #ffe3d9; stroke: #bc4c00; }
-.shape.detached { fill: #ffffff; stroke: #57606a; stroke-dasharray: 3 2; }
-
-/* The form of a domain node, and the panel of a relation, in the details panel */
-
-.node-form fieldset {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: none;
-}
-
-.node-form label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.node-form .label {
-  font-size: 12px;
-  font-weight: 600;
-  color: #656d76;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-
-.node-form select {
-  width: 100%;
-}
-
-.node-form textarea {
-  resize: vertical;
-}
-
-.node-form-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.node-form .field,
-.node-form fieldset p {
-  margin: 0;
-}
-
-.node-message {
-  min-height: 1.4em;
-  margin: 8px 0 12px;
-  overflow-wrap: anywhere;
-}
 
 /* Skills page */
 

@@ -16,7 +16,6 @@ pub enum Source<'a> {
     File { id: &'a str, responsibility: &'a str, bound: &'a str },
     Doc { id: &'a str, summary: &'a str },
     Skill { id: &'a str, description: &'a str },
-    Domain { id: &'a str, name: &'a str, description: &'a str },
 }
 
 impl Source<'_> {
@@ -26,7 +25,6 @@ impl Source<'_> {
             Source::File { id, .. } => (TargetType::File, id),
             Source::Doc { id, .. } => (TargetType::Doc, id),
             Source::Skill { id, .. } => (TargetType::Skill, id),
-            Source::Domain { id, .. } => (TargetType::Domain, id),
         }
     }
 
@@ -37,7 +35,6 @@ impl Source<'_> {
             Source::File { id, responsibility, bound } => [id, responsibility, bound].join("\n"),
             Source::Doc { id, summary } => [id, summary].join("\n"),
             Source::Skill { description, .. } => description.to_owned(),
-            Source::Domain { name, description, .. } => [name, description].join("\n"),
         }
     }
 }
@@ -64,6 +61,5 @@ mod tests {
         assert_eq!(Source::File { id: "f", responsibility: "r", bound: "" }.text(), "f\nr\n");
         assert_eq!(Source::Doc { id: "x.md", summary: "s" }.text(), "x.md\ns");
         assert_eq!(Source::Skill { id: "skill", description: "d" }.text(), "d");
-        assert_eq!(Source::Domain { id: "n", name: "Order", description: "d" }.text(), "Order\nd");
     }
 }

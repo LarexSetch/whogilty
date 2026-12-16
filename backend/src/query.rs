@@ -5,12 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::domain::{self, NodeLink, NodeRef};
 use crate::search::{Hit, TargetType};
 use crate::store::{
-    self, childs_of, doc_row, file_columns, file_row, file_neighbors, parent_of, rows, skill_ref_row, skills_of,
-    unit_columns, unit_row, units_containing_doc, units_containing_file, CodeTarget, DocInfo, FileInfo, SkillRef,
-    SkillTarget, Table, UnitRef, UnitView,
+    self, childs_of, doc_row, file_row, file_neighbors, parent_of, rows, skill_ref_row, skills_of,
+    units_containing_doc, units_containing_file, DocInfo, FileInfo, SkillRef, SkillTarget, Table, UnitRef,
+    UnitView,
 };
 
 /// Score multiplier for a unit reached through one `relatesTo` hop.
@@ -47,8 +46,8 @@ pub fn rank_units(conn: &Connection, hits: &[Hit]) -> rusqlite::Result<Vec<(Stri
                     }
                 }
             }
-            // Contextualize does not search skills and domain nodes.
-            TargetType::Skill | TargetType::Domain => {}
+            // Contextualize does not search skills.
+            TargetType::Skill => {}
         }
     }
     let mut ranked: Vec<(String, f32)> = best.into_iter().collect();
@@ -56,15 +55,12 @@ pub fn rank_units(conn: &Connection, hits: &[Hit]) -> rusqlite::Result<Vec<(Stri
     Ok(ranked)
 }
 
-/// A file definition in the root of an answer, with the ids of the skills the file itself uses and
-/// its own code links (or else `no_context` in `file`).
+/// A file definition in the root of an answer, with the ids of the skills the file itself uses.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FileDef {
     #[serde(flatten)]
     pub file: FileInfo,
     pub skills: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub domain: Vec<NodeLink>,
 }
 
 /// A doc definition in the root of an answer, with the ids of the skills the doc itself uses.
@@ -81,12 +77,6 @@ pub struct ContextUnit {
     pub id: String,
     pub description: String,
     pub bound: String,
-    /// The unit itself has no code link; left out when false.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub no_context: bool,
-    /// The code links of the unit itself.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub domain: Vec<NodeLink>,
     pub skills: Vec<String>,
     /// The direct parent unit; `null` for a root unit.
     pub parent: Option<String>,
@@ -107,29 +97,6 @@ pub struct Context {
     pub docs: Vec<DocDef>,
     pub files: Vec<FileDef>,
     pub skills: Vec<SkillRef>,
-    /// The domain nodes the units and files are linked to.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub domain: Vec<NodeRef>,
-}
-
-/// Domain node definitions collected while building an answer, one per node.
-#[derive(Default)]
-struct NodeDefs(BTreeMap<String, NodeRef>);
-
-impl NodeDefs {
-    /// The code links of a unit or file; remembers the definitions of their nodes.
-    fn links_of(&mut self, conn: &Connection, target: CodeTarget, id: &str) -> rusqlite::Result<Vec<NodeLink>> {
-        let mut links = Vec::new();
-        for (node, relation) in domain::nodes_of(conn, target, id)? {
-            links.push(NodeLink { node_id: node.id.clone(), relation });
-            self.0.insert(node.id.clone(), node);
-        }
-        Ok(links)
-    }
-
-    fn into_vec(self) -> Vec<NodeRef> {
-        self.0.into_values().collect()
-    }
 }
 
 /// Skill definitions collected while building an answer, one per skill.
@@ -158,7 +125,6 @@ pub fn context_for_hits(conn: &Connection, hits: &[Hit], limit: usize) -> rusqli
     let mut docs: BTreeMap<String, DocDef> = BTreeMap::new();
     let mut files: BTreeMap<String, FileDef> = BTreeMap::new();
     let mut skills = SkillDefs::default();
-    let mut nodes = NodeDefs::default();
 
     for (id, _score) in rank_units(conn, hits)?.into_iter().take(limit) {
         let Some(unit) = store::load_unit_view(conn, &id)? else {
@@ -167,8 +133,6 @@ pub fn context_for_hits(conn: &Connection, hits: &[Hit], limit: usize) -> rusqli
         let parent = parent_of(conn, &id)?;
         let childs = childs_of(conn, &id)?;
         items.push(ContextUnit {
-            no_context: unit.no_context,
-            domain: nodes.links_of(conn, CodeTarget::Unit, &id)?,
             skills: skills.ids_of(conn, SkillTarget::Unit, &id)?,
             id: unit.id,
             description: unit.description,
@@ -188,8 +152,7 @@ pub fn context_for_hits(conn: &Connection, hits: &[Hit], limit: usize) -> rusqli
         for file in unit.files {
             if !files.contains_key(&file.id) {
                 let skills = skills.ids_of(conn, SkillTarget::File, &file.id)?;
-                let domain = nodes.links_of(conn, CodeTarget::File, &file.id)?;
-                files.insert(file.id.clone(), FileDef { file, skills, domain });
+                files.insert(file.id.clone(), FileDef { file, skills });
             }
         }
     }
@@ -203,7 +166,6 @@ pub fn context_for_hits(conn: &Connection, hits: &[Hit], limit: usize) -> rusqli
         docs: docs.into_values().collect(),
         files: files.into_values().collect(),
         skills: skills.into_vec(),
-        domain: nodes.into_vec(),
     })
 }
 
@@ -224,9 +186,6 @@ pub struct Expansion {
     /// The requested files and their neighbors.
     pub files: Vec<FileDef>,
     pub skills: Vec<SkillRef>,
-    /// The domain nodes these files are linked to.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub domain: Vec<NodeRef>,
     /// Requested files the graph does not have.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
@@ -256,27 +215,16 @@ pub fn expand_files(conn: &Connection, ids: &[String]) -> rusqlite::Result<Optio
     file_ids.extend(edges.keys().flat_map(|(source, target)| [source.clone(), target.clone()]));
 
     let mut skills = SkillDefs::default();
-    let mut nodes = NodeDefs::default();
     let mut files = Vec::with_capacity(file_ids.len());
-    let file_sql = format!("SELECT {} FROM files f WHERE f.id = ?1", file_columns());
     for id in &file_ids {
-        files.push(FileDef {
-            file: conn.query_row(&file_sql, [id], file_row)?,
-            skills: skills.ids_of(conn, SkillTarget::File, id)?,
-            domain: nodes.links_of(conn, CodeTarget::File, id)?,
-        });
+        let file = conn.query_row("SELECT id, responsibility, bound FROM files WHERE id = ?1", [id], file_row)?;
+        files.push(FileDef { file, skills: skills.ids_of(conn, SkillTarget::File, id)? });
     }
     let items = edges
         .into_iter()
         .map(|((source, target), linked_summary)| FileEdge { source, target, linked_summary })
         .collect();
-    Ok(Some(Expansion {
-        items,
-        files,
-        skills: skills.into_vec(),
-        domain: nodes.into_vec(),
-        missing: missing.into_iter().collect(),
-    }))
+    Ok(Some(Expansion { items, files, skills: skills.into_vec(), missing: missing.into_iter().collect() }))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -317,15 +265,29 @@ pub struct Graph {
 }
 
 pub fn graph(conn: &Connection, project: &str) -> rusqlite::Result<Graph> {
-    let mut units = rows(conn, &format!("SELECT {} FROM units u ORDER BY u.id", unit_columns()), [], unit_row)?;
+    let mut units = rows(conn, "SELECT id, description, bound, parent_id FROM units ORDER BY id", [], |r| {
+        Ok(UnitView {
+            id: r.get(0)?,
+            description: r.get(1)?,
+            bound: r.get(2)?,
+            parent_id: r.get(3)?,
+            docs: Vec::new(),
+            files: Vec::new(),
+        })
+    })?;
     let position: HashMap<String, usize> =
         units.iter().enumerate().map(|(i, u)| (u.id.clone(), i)).collect();
 
-    let sql = format!(
-        "SELECT {}, uf.unit_id AS unit_id FROM unit_files uf JOIN files f ON f.id = uf.file_id ORDER BY f.id",
-        file_columns()
-    );
-    let unit_files = rows(conn, &sql, [], |r| Ok((r.get::<_, String>("unit_id")?, file_row(r)?)))?;
+    let unit_files = rows(
+        conn,
+        "SELECT uf.unit_id, f.id, f.responsibility, f.bound FROM unit_files uf
+         JOIN files f ON f.id = uf.file_id ORDER BY f.id",
+        [],
+        |r| {
+            let file = FileInfo { id: r.get(1)?, responsibility: r.get(2)?, bound: r.get(3)? };
+            Ok((r.get::<_, String>(0)?, file))
+        },
+    )?;
     for (unit_id, file) in unit_files {
         if let Some(&i) = position.get(&unit_id) {
             units[i].files.push(file);
@@ -344,7 +306,7 @@ pub fn graph(conn: &Connection, project: &str) -> rusqlite::Result<Graph> {
         }
     }
 
-    let all_files = rows(conn, &format!("SELECT {} FROM files f ORDER BY f.id", file_columns()), [], file_row)?;
+    let all_files = rows(conn, "SELECT id, responsibility, bound FROM files ORDER BY id", [], file_row)?;
     let file_relations = rows(
         conn,
         "SELECT source_id, target_id, summary FROM file_relations ORDER BY source_id, target_id",

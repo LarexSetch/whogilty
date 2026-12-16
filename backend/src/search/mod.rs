@@ -14,12 +14,10 @@ pub enum TargetType {
     File,
     Doc,
     Skill,
-    Domain,
 }
 
 impl TargetType {
-    pub const ALL: [TargetType; 5] =
-        [TargetType::Unit, TargetType::File, TargetType::Doc, TargetType::Skill, TargetType::Domain];
+    pub const ALL: [TargetType; 4] = [TargetType::Unit, TargetType::File, TargetType::Doc, TargetType::Skill];
 
     /// The value of `vectors.target_type`. The delete triggers in `store` use the same names.
     pub fn label(self) -> &'static str {
@@ -28,7 +26,6 @@ impl TargetType {
             TargetType::File => "file",
             TargetType::Doc => "doc",
             TargetType::Skill => "skill",
-            TargetType::Domain => "domain",
         }
     }
 
