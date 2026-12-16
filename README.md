@@ -88,11 +88,14 @@ Set it in `docker-compose.yml`. Leave it empty (the default) when the UI and the
 Docker router.
 
 The UI is editable: it changes data through the backend API with the same token. It asks for an API token on first
-open, keeps it in browser `localStorage`, and shows the project that token belongs to. The button in the top right
-corner switches between two pages:
+open, keeps it in browser `localStorage`, and shows the project that token belongs to. The buttons in the top right
+corner switch between three pages:
 
 * **Graph**: the responsibility graph (read-only). Child units are linked to their parent unit by an `involve` line.
 * **Skills**: the list of skills with Add and Delete, and a form to edit a skill's id, description and explanation.
+* **Domain**: the domain graph: domains, contexts, terms, objects and operations with their relations. Nodes can be added,
+  edited, moved to another owner and deleted. Connect links the selected node to another one; select a line to change or
+  remove it. The units and files linked to a node are listed in its details, where a wrong link can be removed.
 
 ## Build and run
 
@@ -200,7 +203,9 @@ the project token from `data/config.yaml`.
 |-----------------|----------------------------|---------------------------------------------------------------------------------|
 | `contextualize` | `GET /api/contextualize`   | Before starting a task. Split complex tasks into several smaller queries. |
 | `expand_file`   | `GET /api/expand/file`     | Before modifying existing files (all in one call), to see their neighbours and bounds. |
-| `mutate_graph`  | `POST /api/mutate`         | After changing the codebase, to keep units, files, docs, relations, the unit hierarchy and skill links current. |
+| `search_domain` | `GET /api/domain/search`   | Before `contextualize`, when the task is worded in business terms. Empty lists mean the domain is not described. |
+| `expand_domain` | `GET /api/domain/expand`   | After `search_domain` (all ids in one call), to read the neighbours and find the linked units and files. |
+| `mutate_graph`  | `POST /api/mutate`         | After changing the codebase, to keep units, files, docs, relations, the unit hierarchy, skill links and domain links current, also after a rename. |
 | `search_skills` | `GET /api/skill`           | Before starting a task, to find the skills that apply (top 3, or all without a query). |
 | `explain_skill` | `GET /api/skill/{id}`      | When a skill applies to the task, to read how to apply it.                       |
 | `create_skill`  | `PUT /api/skill/{id}`      | When a reusable way of working appears, or a skill must change.                  |
@@ -214,10 +219,16 @@ which `CLAUDE.md` imports so Claude Code reads it too.
 ```markdown
 ## Responsibility graph (whogilty MCP)
 - Before starting a task, call `contextualize` and `search_skills` with short descriptions of each part of the task.
+- When the task is worded in business terms, call `search_domain` first, then `expand_domain` with the relevant nodes
+  to find the linked code. An empty answer means that the domain is not described.
 - When a skill applies, call `explain_skill` and follow it.
 - Before editing existing files, call `expand_file` once with all of them and respect the `bound` of them and their neighbours.
 - After finishing changes, call `mutate_graph` in one batch: create or update units, files and docs,
   and add or remove links (including skill links) so the graph matches the code.
+- In the same batch, link the changed units and files to the domain nodes they implement or use (`link_domain`), if any.
+- When a file or doc was moved or renamed, use `rename_file` or `rename_doc` instead of removing and creating it,
+  so its links are kept.
+- You cannot change the domain. If it looks wrong or incomplete, tell the user.
 ```
 
 ## License

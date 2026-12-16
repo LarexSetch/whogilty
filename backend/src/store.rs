@@ -66,6 +66,41 @@ CREATE TABLE IF NOT EXISTS doc_skills (
     PRIMARY KEY (skill_id, doc_id)
 );
 CREATE INDEX IF NOT EXISTS doc_skills_by_doc ON doc_skills(doc_id);
+-- Domain graph. parent_id: domain -> parent domain, glossary -> its domain, operation -> its context;
+-- NULL for a root or detached node.
+CREATE TABLE IF NOT EXISTS domain_nodes (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL,
+    parent_id   TEXT REFERENCES domain_nodes(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS domain_nodes_by_parent ON domain_nodes(parent_id);
+CREATE TABLE IF NOT EXISTS domain_relations (
+    source_id   TEXT NOT NULL REFERENCES domain_nodes(id) ON DELETE CASCADE,
+    target_id   TEXT NOT NULL REFERENCES domain_nodes(id) ON DELETE CASCADE,
+    access      TEXT,
+    cardinality TEXT,
+    PRIMARY KEY (source_id, target_id)
+);
+CREATE INDEX IF NOT EXISTS domain_relations_by_target ON domain_relations(target_id);
+-- Code links: what a unit or file has to do with a domain node.
+CREATE TABLE IF NOT EXISTS unit_domain_links (
+    node_id  TEXT NOT NULL REFERENCES domain_nodes(id) ON DELETE CASCADE,
+    unit_id  TEXT NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+    relation TEXT NOT NULL,
+    summary  TEXT NOT NULL,
+    PRIMARY KEY (node_id, unit_id)
+);
+CREATE INDEX IF NOT EXISTS unit_domain_links_by_unit ON unit_domain_links(unit_id);
+CREATE TABLE IF NOT EXISTS file_domain_links (
+    node_id  TEXT NOT NULL REFERENCES domain_nodes(id) ON DELETE CASCADE,
+    file_id  TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    relation TEXT NOT NULL,
+    summary  TEXT NOT NULL,
+    PRIMARY KEY (node_id, file_id)
+);
+CREATE INDEX IF NOT EXISTS file_domain_links_by_file ON file_domain_links(file_id);
 -- One vector per searchable element. target_id may point into any element table, so there is no
 -- foreign key: the triggers below remove the vector of a deleted element.
 CREATE TABLE IF NOT EXISTS vectors (
@@ -86,16 +121,22 @@ END;
 CREATE TRIGGER IF NOT EXISTS skills_drop_vector AFTER DELETE ON skills BEGIN
     DELETE FROM vectors WHERE target_type = 'skill' AND target_id = OLD.id;
 END;
+CREATE TRIGGER IF NOT EXISTS domain_nodes_drop_vector AFTER DELETE ON domain_nodes BEGIN
+    DELETE FROM vectors WHERE target_type = 'domain' AND target_id = OLD.id;
+END;
 "#;
 
 /// The schema version `init` leaves the database at.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FileInfo {
     pub id: String,
     pub responsibility: String,
     pub bound: String,
+    /// The file itself has no code link; left out of the answers when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_context: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -156,6 +197,65 @@ impl SkillTarget {
     }
 }
 
+/// The kind of vertex a code link starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CodeTarget {
+    Unit,
+    File,
+}
+
+impl CodeTarget {
+    /// The link table and its code column.
+    pub fn link_table(self) -> (&'static str, &'static str) {
+        match self {
+            CodeTarget::Unit => ("unit_domain_links", "unit_id"),
+            CodeTarget::File => ("file_domain_links", "file_id"),
+        }
+    }
+
+    pub fn table(self) -> Table {
+        match self {
+            CodeTarget::Unit => Table::Units,
+            CodeTarget::File => Table::Files,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CodeTarget::Unit => "unit",
+            CodeTarget::File => "file",
+        }
+    }
+
+    /// An SQL expression for the `no_context` flag of the row `alias` of the element table: true if
+    /// the element has no code link. The only definition of the flag.
+    pub fn no_context(self, alias: &str) -> String {
+        let (table, column) = self.link_table();
+        format!("NOT EXISTS (SELECT 1 FROM {table} WHERE {column} = {alias}.id)")
+    }
+}
+
+/// How code relates to a domain node, read from code to domain: "file implements operation".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkRelation {
+    Implements,
+    WorksWith,
+    Relates,
+}
+
+impl LinkRelation {
+    /// The stored value, the same as in JSON.
+    pub fn label(self) -> &'static str {
+        match self {
+            LinkRelation::Implements => "implements",
+            LinkRelation::WorksWith => "works_with",
+            LinkRelation::Relates => "relates",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UnitView {
     pub id: String,
@@ -164,6 +264,9 @@ pub struct UnitView {
     /// The parent unit; `null` for a root unit.
     #[serde(rename = "parentId")]
     pub parent_id: Option<String>,
+    /// The unit itself has no code link; left out of the answers when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_context: bool,
     pub docs: Vec<DocInfo>,
     pub files: Vec<FileInfo>,
 }
@@ -210,6 +313,7 @@ fn migrate(conn: &Connection) -> Result<()> {
             ))?;
         }
     }
+    // Version 5: the domain graph. Version 6: code links. Only new tables, created by SCHEMA.
     tx.execute_batch(&format!(
         "CREATE INDEX IF NOT EXISTS units_by_parent ON units(parent_id);
          PRAGMA user_version = {SCHEMA_VERSION};"
@@ -267,8 +371,31 @@ where
     Ok(out)
 }
 
+/// The columns `file_row` reads, from the table `files f`.
+pub fn file_columns() -> String {
+    format!("f.id, f.responsibility, f.bound, {}", CodeTarget::File.no_context("f"))
+}
+
 pub fn file_row(r: &Row<'_>) -> rusqlite::Result<FileInfo> {
-    Ok(FileInfo { id: r.get(0)?, responsibility: r.get(1)?, bound: r.get(2)? })
+    Ok(FileInfo { id: r.get(0)?, responsibility: r.get(1)?, bound: r.get(2)?, no_context: r.get(3)? })
+}
+
+/// The columns `unit_row` reads, from the table `units u`.
+pub fn unit_columns() -> String {
+    format!("u.id, u.description, u.bound, u.parent_id, {}", CodeTarget::Unit.no_context("u"))
+}
+
+/// A unit without its docs and files.
+pub fn unit_row(r: &Row<'_>) -> rusqlite::Result<UnitView> {
+    Ok(UnitView {
+        id: r.get(0)?,
+        description: r.get(1)?,
+        bound: r.get(2)?,
+        parent_id: r.get(3)?,
+        no_context: r.get(4)?,
+        docs: Vec::new(),
+        files: Vec::new(),
+    })
 }
 
 pub fn doc_row(r: &Row<'_>) -> rusqlite::Result<DocInfo> {
@@ -286,6 +413,7 @@ pub enum Table {
     Files,
     Docs,
     Skills,
+    DomainNodes,
 }
 
 impl Table {
@@ -295,6 +423,7 @@ impl Table {
             Table::Files => "files",
             Table::Docs => "docs",
             Table::Skills => "skills",
+            Table::DomainNodes => "domain_nodes",
         }
     }
 }
@@ -369,36 +498,24 @@ pub fn ancestors(conn: &Connection, unit_id: &str) -> rusqlite::Result<Vec<Strin
 }
 
 pub fn load_unit_view(conn: &Connection, id: &str) -> rusqlite::Result<Option<UnitView>> {
-    let unit = conn
-        .query_row("SELECT id, description, bound, parent_id FROM units WHERE id = ?1", [id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-            ))
-        })
-        .optional()?;
-    let Some((id, description, bound, parent_id)) = unit else {
+    let sql = format!("SELECT {} FROM units u WHERE u.id = ?1", unit_columns());
+    let Some(mut unit) = conn.query_row(&sql, [id], unit_row).optional()? else {
         return Ok(None);
     };
-    let files = rows(
-        conn,
-        "SELECT f.id, f.responsibility, f.bound FROM files f
-         JOIN unit_files uf ON uf.file_id = f.id
-         WHERE uf.unit_id = ?1 ORDER BY f.id",
-        [&id],
-        file_row,
-    )?;
-    let docs = rows(
+    let sql = format!(
+        "SELECT {} FROM files f JOIN unit_files uf ON uf.file_id = f.id WHERE uf.unit_id = ?1 ORDER BY f.id",
+        file_columns()
+    );
+    unit.files = rows(conn, &sql, [id], file_row)?;
+    unit.docs = rows(
         conn,
         "SELECT d.id, d.summary FROM docs d
          JOIN unit_docs ud ON ud.doc_id = d.id
          WHERE ud.unit_id = ?1 ORDER BY d.id",
-        [&id],
+        [id],
         doc_row,
     )?;
-    Ok(Some(UnitView { id, description, bound, parent_id, docs, files }))
+    Ok(Some(unit))
 }
 
 #[cfg(test)]

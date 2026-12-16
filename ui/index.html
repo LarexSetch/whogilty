@@ -15,7 +15,11 @@
       <span id="status" class="muted" role="status"></span>
       <button id="refresh" type="button" hidden>Refresh</button>
       <button id="logout" type="button" hidden>Change token</button>
-      <button id="switch-page" type="button" class="primary" hidden>Skills</button>
+      <nav id="pages" class="pages" aria-label="Pages" hidden>
+        <button type="button" data-page="graph">Graph</button>
+        <button type="button" data-page="skills">Skills</button>
+        <button type="button" data-page="domain">Domain</button>
+      </nav>
     </header>
 
     <main>
@@ -28,9 +32,9 @@
       </form>
 
       <div id="view" hidden>
-        <section id="graph-page" class="page">
-          <div id="cy"></div>
-          <aside id="details">
+        <section id="graph-page" class="page graph-page">
+          <div id="cy" class="canvas"></div>
+          <aside id="details" class="details">
             <p class="muted">Select a node to see its details.</p>
           </aside>
           <div class="legend">
@@ -40,6 +44,61 @@
             <span><i class="dot unlinked"></i>Unlinked file / doc</span>
             <span><i class="dot doc"></i>Doc</span>
             <span><i class="line involve"></i>Involve (child unit)</span>
+          </div>
+        </section>
+
+        <section id="domain-page" class="page graph-page" hidden>
+          <div id="domain-cy" class="canvas"></div>
+          <button id="domain-add" type="button" class="canvas-action">Add node</button>
+          <p id="domain-empty" class="canvas-message muted" hidden>The domain is not described yet. Add the first node.</p>
+          <aside class="details">
+            <p id="domain-placeholder" class="muted">Select a node or a line to see and edit it, or add a new node.</p>
+            <form id="domain-form" class="node-form" novalidate hidden>
+              <h2 id="domain-form-title">New node</h2>
+              <fieldset id="domain-fields">
+                <label>
+                  <span class="label">Kind</span>
+                  <select id="domain-kind"></select>
+                </label>
+                <label>
+                  <span class="label">Name</span>
+                  <input id="domain-name" type="text" autocomplete="off" required />
+                </label>
+                <label>
+                  <span class="label">Description</span>
+                  <textarea id="domain-description" rows="6" required></textarea>
+                </label>
+                <label id="domain-owner-row">
+                  <span id="domain-owner-label" class="label">Owner</span>
+                  <select id="domain-owner"></select>
+                </label>
+                <div class="node-form-actions">
+                  <button id="domain-save" type="submit" class="primary" disabled>Save</button>
+                  <button id="domain-cancel" type="button">Cancel</button>
+                  <button id="domain-connect" type="button">Connect</button>
+                  <span class="spacer"></span>
+                  <button id="domain-delete" type="button" class="danger">Delete</button>
+                </div>
+              </fieldset>
+            </form>
+            <section id="domain-relation" class="node-form" hidden>
+              <h2 id="domain-relation-title">Relation</h2>
+              <fieldset id="domain-relation-fields"></fieldset>
+            </section>
+            <p id="domain-message" class="node-message" role="status"></p>
+            <div id="domain-info"></div>
+          </aside>
+          <div class="legend">
+            <span><svg class="shape domain" viewBox="0 0 18 12" aria-hidden="true"><rect x="1" y="1" width="16" height="10" rx="3" /></svg>Domain</span>
+            <span><svg class="shape context" viewBox="0 0 18 12" aria-hidden="true"><polygon points="4,1 14,1 17,4 17,8 14,11 4,11 1,8 1,4" /></svg>Context</span>
+            <span><svg class="shape glossary" viewBox="0 0 18 12" aria-hidden="true"><polygon points="1,1 13,1 17,6 13,11 1,11" /></svg>Glossary term</span>
+            <span><svg class="shape entity" viewBox="0 0 18 12" aria-hidden="true"><rect x="1" y="1" width="16" height="10" /></svg>Entity</span>
+            <span><svg class="shape value_object" viewBox="0 0 18 12" aria-hidden="true"><ellipse cx="9" cy="6" rx="8" ry="5" /></svg>Value object</span>
+            <span><svg class="shape operation" viewBox="0 0 18 12" aria-hidden="true"><polygon points="5,1 13,1 17,6 13,11 5,11 1,6" /></svg>Operation</span>
+            <span><svg class="shape detached" viewBox="0 0 18 12" aria-hidden="true"><rect x="1" y="1" width="16" height="10" /></svg>Without owner</span>
+            <span><i class="line owner"></i>Owner</span>
+            <span><i class="line relation"></i>Relation</span>
+            <span>⚠ Operation with a target outside its context</span>
           </div>
         </section>
 
