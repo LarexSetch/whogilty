@@ -13,9 +13,13 @@ The graph holds:
 
 Every node has an embedding, so agents can search the graph with a natural-language task description
 (English and Russian). The full specification is in [docs/specs.md](docs/specs.md); how texts are embedded and
-searched is in [docs/embedding.md](docs/embedding.md). The entities are described in
+searched is in [docs/embedding.md](docs/embedding.md) and [docs/search.md](docs/search.md). The entities are described in
 [docs/domains/unit.md](docs/domains/unit.md), [docs/domains/skill.md](docs/domains/skill.md),
 [docs/domains/vector.md](docs/domains/vector.md) and [docs/domains/domain.md](docs/domains/domain.md).
+
+The graph answers "which file is responsible". To answer "where in that file", the MCP gateway can also show the
+structure of source files (TypeScript, Rust, PHP) and Markdown documents, and search in it by meaning:
+[docs/file-structure.md](docs/file-structure.md).
 
 > **Status:** early development, not yet released.
 
@@ -24,12 +28,15 @@ searched is in [docs/embedding.md](docs/embedding.md). The entities are describe
 | Component      | Path           | Stack                              | Role                                                          |
 |----------------|----------------|------------------------------------|---------------------------------------------------------------|
 | Backend        | `backend/`     | Rust, SQLite, fastembed-rs         | REST API, storage, embeddings, token auth                      |
-| MCP Gateway    | `mcp-gateway/` | Rust                               | Stateless stdio MCP server that calls the Backend over HTTP |
+| MCP Gateway    | `mcp-gateway/` | Rust                               | Stdio MCP server that calls the Backend over HTTP and indexes the structure of project files locally |
 | Graph UI       | `ui/`          | TypeScript                         | Browser view of the responsibility graph                       |
 | Docker         | `docker-compose.yml`, `docker/router/` | nginx          | Backend + UI behind an nginx router                           |
 
 ```
 [AI Agent] --stdio/MCP--> [MCP Gateway] --HTTP + token--> [Router] --> /api --> [Backend] --> [SQLite]
+                               |
+                               +--> [Project files], [Structure database (SQLite)]
+                               +--> [Description and embedding models]   optional, over HTTP
 [Browser]  ------------------------------------------->  [Router] --> /    --> [Graph UI (nginx static)]
 ```
 
@@ -38,7 +45,7 @@ One database is one project. A single backend serves several projects: each API 
 ## Requirements
 
 * Docker with the Compose plugin (backend, UI and router)
-* Rust 1.80+ with `cargo` on the agent's machine (MCP gateway only)
+* To build the MCP gateway yourself: Rust 1.90+ with `cargo` and a C compiler (for SQLite and the `tree-sitter` grammars)
 
 The embedding model (`multilingual-e5-small`) is built into the backend Docker image, so it needs no download at runtime.
 
@@ -70,13 +77,40 @@ Clients send their token as `Authorization: Bearer <token>`.
 
 ### MCP Gateway
 
-All variables are checked at startup. The gateway exits with an error if any is missing.
+These variables are checked at startup. The gateway exits with an error if any is missing.
 
 | Variable          | Example                  | Description                              |
 |-------------------|--------------------------|------------------------------------------|
 | `API_URL`         | `http://localhost:8080`  | Backend (or router) base URL             |
 | `API_TOKEN`       | `token-for-project-a`    | Project token from the backend config    |
 | `REQUEST_TIMEOUT` | `30`                     | HTTP request timeout, in seconds         |
+
+The tools `file_structure` and `search_structure` have their own variables. Without `PROJECT_ROOT`, or with a wrong
+value, only these two tools return an error. `file_structure` works without any model; searching needs an embedding
+model. Both models are used through one OpenAI-compatible API, local (for example Ollama or llama.cpp) or external, and
+each of them is optional. Without a description model, summaries come from doc comments and signatures. The role
+prefixes that some embedding models need (E5, `nomic-embed-text`) are chosen by the model name, so keep the original
+name in it.
+
+| Variable                   | Default                                                    | Description                                          |
+|----------------------------|------------------------------------------------------------|------------------------------------------------------|
+| `PROJECT_ROOT`             | required for these tools                                   | Absolute path of the project                         |
+| `DATABASE`                 | `<project root>/.whogilty/database/files-structure.sqlite` | Structure database: a file path or `sqlite://<path>` |
+| `MODEL_TIMEOUT`            | `30`                                                       | Seconds to wait for one request to either model      |
+| `MODEL_API_URL`            | empty: no models                                           | Base URL of the server of both models, for example `http://localhost:11434/v1`; required if a model is set |
+| `MODEL_API_KEY`            | empty                                                      | Key; usually not needed for a local server           |
+| `SUMMARY_MODEL`            | empty: no description model                                | Chat model that writes the descriptions. **It receives source code of your project** |
+| `SUMMARY_CONCURRENCY`      | `2`                                                        | Parallel requests to the description model           |
+| `SUMMARY_LANGUAGE`         | `English`                                                  | Language of the descriptions                         |
+| `SUMMARY_MAX_INPUT`        | `16000`                                                    | Characters of a block sent to the model              |
+| `SUMMARY_MAX_LENGTH`       | `300`                                                      | Characters of a summary                              |
+| `EMBEDDING_MODEL`          | empty: no search                                           | Embedding model that makes the vectors. It receives paths, names, signatures and summaries, not the full source code |
+| `EMBEDDING_MAX_INPUT`      | `1500`                                                     | Characters of a text sent to the model               |
+
+**Privacy:** nothing is sent to a model unless its name is set. Files ignored by `.gitignore` and hidden files are never
+read. The structure never goes to the Backend.
+
+The gateway creates `.whogilty/` in the project for its database, with a `.gitignore` inside, so it is never committed.
 
 ### Graph UI
 
@@ -139,7 +173,7 @@ make mcp    # cargo build --release -p whogilty-mcp
 ### Releases
 
 Publishing a GitHub release (tag such as `v0.2.0`) runs `.github/workflows/release.yml`. In parallel, it builds
-the gateway for the three platforms and attaches them to the release, and pushes the backend and UI images to
+the gateway for both platforms and attaches them to the release, and pushes the backend and UI images to
 `ghcr.io/<owner>/` tagged `0.2.0`, `0.2`, `v0.2.0` and `latest` (pre-releases get only the version tags).
 
 ### Tests
@@ -167,6 +201,7 @@ claude mcp add whogilty \
   --env API_URL=http://localhost:8080 \
   --env API_TOKEN=token-for-project-a \
   --env REQUEST_TIMEOUT=30 \
+  --env PROJECT_ROOT=/absolute/path/to/your/project \
   -- /absolute/path/to/whogilty-mcp
 ```
 
@@ -176,8 +211,8 @@ Then run `/mcp` inside Claude Code to check that `whogilty` is connected.
 ### Other MCP clients (Claude Desktop, Cursor, etc.)
 
 Most clients accept the same `mcpServers` JSON block. A ready-to-edit copy is in `mcp.example.json`: copy it into
-your client's config (for Claude Code, `.mcp.json` in the project root), then set the absolute path to the binary and
-the project token from `data/config.yaml`.
+your client's config (for Claude Code, `.mcp.json` in the project root), then set the absolute paths to the binary and
+to your project, and the project token from `data/config.yaml`.
 
 ```json
 {
@@ -187,7 +222,8 @@ the project token from `data/config.yaml`.
       "env": {
         "API_URL": "http://localhost:8080",
         "API_TOKEN": "token-for-project-a",
-        "REQUEST_TIMEOUT": "30"
+        "REQUEST_TIMEOUT": "30",
+        "PROJECT_ROOT": "/absolute/path/to/your/project"
       }
     }
   }
@@ -205,6 +241,8 @@ the project token from `data/config.yaml`.
 | `explain_skill` | `GET /api/skill/{id}`      | When a skill applies to the task, to read how to apply it.                       |
 | `create_skill`  | `PUT /api/skill/{id}`      | When a reusable way of working appears, or a skill must change.                  |
 | `remove_skill`  | `DELETE /api/skill/{id}`   | When a skill is no longer used anywhere.                                         |
+| `file_structure` | none: answered by the gateway | To see what is inside known files or documents, and on which lines, before reading them. |
+| `search_structure` | none: answered by the gateway | To find a place in the code or documents by meaning when the file is not known. Needs an embedding model. |
 
 ### Suggested agent instructions
 
@@ -218,6 +256,10 @@ which `CLAUDE.md` imports so Claude Code reads it too.
 - Before editing existing files, call `expand_file` once with all of them and respect the `bound` of them and their neighbours.
 - After finishing changes, call `mutate_graph` in one batch: create or update units, files and docs,
   and add or remove links (including skill links) so the graph matches the code.
+
+## File structure (whogilty MCP)
+- To look inside a file, call `file_structure` before reading it whole, then read only the `lines` you need.
+- When you do not know the file, call `search_structure` with a short description of what you look for.
 ```
 
 ## License

@@ -1,20 +1,23 @@
-//! Whogilty MCP gateway: a stateless stdio MCP server that forwards tool calls to the backend.
+//! Whogilty MCP gateway: a stdio MCP server that forwards tool calls to the backend and answers
+//! questions about the structure of project files itself.
 //! stdout carries only MCP JSON-RPC messages; all logs go to stderr.
 
 mod backend;
 mod config;
 mod rpc;
+mod structure;
 mod tools;
 
 use std::process::ExitCode;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::backend::Backend;
-use crate::config::Config;
+use crate::config::{Config, StructureConfig};
+use crate::structure::Structure;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -41,9 +44,13 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let structure = StructureConfig::from_env();
+    if let Err(problem) = &structure {
+        warn!("file_structure and search_structure are not available: {problem}");
+    }
     info!(api_url = %config.api_url, "whogilty MCP gateway started");
 
-    match serve(backend).await {
+    match serve(backend, Structure::new(structure)).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             error!("{e:#}");
@@ -54,7 +61,7 @@ async fn main() -> ExitCode {
 
 /// Reads newline-delimited JSON-RPC from stdin and handles each message concurrently.
 /// A single writer task serializes responses to stdout.
-async fn serve(backend: Backend) -> anyhow::Result<()> {
+async fn serve(backend: Backend, structure: Structure) -> anyhow::Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -76,10 +83,10 @@ async fn serve(backend: Backend) -> anyhow::Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let backend = backend.clone();
+        let (backend, structure) = (backend.clone(), structure.clone());
         let tx = tx.clone();
         tokio::spawn(async move {
-            if let Some(response) = rpc::handle(&backend, &line).await {
+            if let Some(response) = rpc::handle(&backend, &structure, &line).await {
                 let _ = tx.send(response.to_string());
             }
         });

@@ -19,13 +19,13 @@ The vertices and edges of the graph are defined per domain:
 * [domains/vector.md](domains/vector.md) - `Vector`: the search index, one vector per unit, file, document and skill
 * [domains/domain.md](domains/domain.md) - `Domain`, `Context`, `Glossary`, `Entity`, `ValueObject`, `Operation` and their relations (specification only: not stored or served by the backend yet)
 
-How vectors are computed for `Unit`, `File`, `Document` and `Skill` is defined in [embedding.md](embedding.md).
+How vectors are computed for `Unit`, `File`, `Document` and `Skill` is defined in [embedding.md](embedding.md), how they are searched in [search.md](search.md).
 
 # Operations
 
 ## Retrieving Context
 
-1. Performs an in-memory brute-force cosine similarity search (see [embedding.md](embedding.md)) over the vectors with target type `unit`, `file` or `doc` (skills do not take part), taking the **top 15** raw hits whose similarity is at least `similarityThreshold` (global config value, default `0.35`).
+1. Performs an in-memory brute-force cosine similarity search (see [search.md](search.md)) over the vectors with target type `unit`, `file` or `doc` (skills do not take part), taking the **top 15** raw hits whose similarity is at least `similarityThreshold` (global config value, default `0.35`).
 2. Then, based on the selected data, aggregation into Units takes place:
    1. Traverses relations up to the Unit (max depth: 2), following `relatesTo` edges in **both directions** (incoming and outgoing).
    2. Each hit assigns a candidate score to the reached Unit: `raw_score * 1.0` for direct hits (the Unit itself or its directly contained File/Document) and `raw_score * 0.8` for 2-hop hits (via `relatesTo`).
@@ -153,7 +153,7 @@ Skills are created, replaced and removed only through these endpoints. Links to 
 ```
 
 * Without `query`: all skills of the project, sorted by id.
-* With `query`: the **top 3** skills by cosine similarity whose similarity is at least `similarityThreshold`, best first (see [embedding.md](embedding.md)).
+* With `query`: the **top 3** skills by cosine similarity whose similarity is at least `similarityThreshold`, best first (see [search.md](search.md)).
 
 ### Skill Explanation
 
@@ -196,7 +196,7 @@ Removes the skill and all its `SkillUsed` edges. The linked units, files and doc
 ; Authorization by token (saved on backend) 
 ```
 
-* MCP Gateway - runs locally on the side where the agent is located and communicates over HTTP with authorization
+* MCP Gateway - runs locally on the side where the agent is located and communicates over HTTP with authorization. It also parses, stores and searches the structure of project files on its own ([file-structure.md](file-structure.md)); this never goes to the Backend
 * Graph UI - displays the interface with data
 * Docker - assembles all applications into a common chain
   * Backend - compiled binary with a mounted database and the `multilingual-e5-small` model baked into the Docker image at build time (no runtime download).
@@ -229,7 +229,8 @@ config:
 
 ## MCP Gateway Requirements
 
-* Thin stateless adapter implementing interaction with the Backend API, written in Rust
+* Thin adapter implementing interaction with the Backend API, written in Rust. For the responsibility graph it is stateless
+* Its only state is the structure of project files, kept in its own SQLite database, see [file-structure.md](file-structure.md). A failure of this part never affects the other tools
 * Must run on the client (agent) side and have a stdio interaction interface
 * Logs strictly to stderr (to avoid breaking stdio)
 * Returns backend answers as compact JSON (no indentation) to save agent tokens
@@ -244,6 +245,8 @@ API_TOKEN=
 REQUEST_TIMEOUT=
 ```
 
+The structure part has its own variables, of which only `PROJECT_ROOT` is required. A problem with them disables only its tools. They are listed in [file-structure.md](file-structure.md#configuration).
+
 ## Exported Tools
 
 * contextualize (`GET /api/contextualize`) - find responsibility nodes (Unit), related files, and documents based on a semantic description of the task. Call before starting work on a task. For complex multi-part tasks, split the query into several smaller calls
@@ -253,6 +256,10 @@ REQUEST_TIMEOUT=
 * explain_skill (`GET /api/skill/{id}`) - get the full explanation of a skill. Call when a skill returned by search_skills, contextualize or expand_file applies to the current task
 * create_skill (`PUT /api/skill/{id}`) - create a skill, or replace the description and explanation of an existing one; input {id,description,explanation}. Call when a reusable way of doing work appears in the project, or an existing skill must change
 * remove_skill (`DELETE /api/skill/{id}`) - remove a skill with all its links. Call when a skill is no longer used anywhere in the project
+* file_structure (no Backend call) - see what is inside known files and documents, with line numbers, and zoom deeper; with a query, search inside them. Call before reading a whole file
+* search_structure (no Backend call) - find a place in the source code and documents of the project by meaning. Call when the file is not known. Needs an embedding model
+
+The last two are defined in [file-structure.md](file-structure.md#tools).
 
 ## Graph UI Requirements
 

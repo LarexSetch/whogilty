@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use tracing::{debug, warn};
 
 use crate::backend::Backend;
+use crate::structure::Structure;
 use crate::tools;
 
 /// Protocol versions this server speaks, newest first.
@@ -15,6 +16,8 @@ files and docs, with each file's responsibility and bound (what it must not do),
 - Before starting a task, call contextualize and search_skills. Split complex tasks into several smaller queries.
 - When a skill applies to the task, call explain_skill and follow it.
 - Before modifying existing files, call expand_file once with all of them and respect the bounds of them and their neighbors.
+- To look inside a file, call file_structure before reading it whole: it lists classes, functions, headers and their lines; then read only the lines you need.
+- When you do not know the file, call search_structure to find a place in the code or documents by meaning.
 - After changing the codebase, call mutate_graph once with all updates, so the graph matches the code.
 - Record a new reusable way of working with create_skill, then link it with mutate_graph.";
 
@@ -24,7 +27,7 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 
 /// Handles one incoming line. Returns the response to write, or `None` for notifications.
-pub async fn handle(backend: &Backend, line: &str) -> Option<Value> {
+pub async fn handle(backend: &Backend, structure: &Structure, line: &str) -> Option<Value> {
     let message: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(e) => return Some(error(Value::Null, PARSE_ERROR, &format!("parse error: {e}"))),
@@ -50,7 +53,7 @@ pub async fn handle(backend: &Backend, line: &str) -> Option<Value> {
         "initialize" => Ok(initialize(&params)),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools::definitions() })),
-        "tools/call" => tools::call(backend, &params).await,
+        "tools/call" => tools::call(backend, structure, &params).await,
         _ => {
             warn!(method, "unsupported method");
             Err((METHOD_NOT_FOUND, format!("method not found: {method}")))

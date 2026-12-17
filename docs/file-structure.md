@@ -1,9 +1,9 @@
 # File and Document Structure
 
-Status: specification only, not implemented yet.
+Status: implemented. Only the build for macOS is not checked yet, see [Implementation Steps](#implementation-steps).
 
-Lets an agent see what is inside a file (classes, functions, methods, properties) or a document (headers, blocks), zoom
-into a part of it, and find such a part by meaning or by words, without reading whole files. The responsibility graph
+Lets an agent see what is inside a file (classes, functions, methods, properties, constants) or a document (headers, blocks), zoom
+into a part of it, and find such a part by meaning, without reading whole files. The responsibility graph
 ([domains/unit.md](domains/unit.md)) answers "which file is responsible"; the structure answers "where in that file".
 
 The whole feature is one block: the **MCP Gateway**. It parses, stores and searches, and has its own database and
@@ -16,7 +16,7 @@ The gateway stays one small binary that starts at once.
 
 * No built-in models and no model runtime (no `fastembed`, no ONNX Runtime). It downloads nothing.
 * Descriptions and embeddings come from models behind an HTTP API, local or external. Both are optional: without them
-  the structure, zooming and lexical search still work.
+  the structure and zooming still work. Search needs the embedding model.
 * New dependencies are only `rusqlite` (bundled SQLite), `tree-sitter` with its grammars, `ignore` (walks the project
   by `.gitignore` rules), and small helpers for hashes and uuids. HTTP uses the existing `reqwest`.
 * No service to install: no vector database, no SQLite extension, no file watcher.
@@ -29,52 +29,58 @@ One node type for source files and documents:
 StructureNode
   id: uuid
   parentId: uuid | null - the enclosing node; null at the top level
-  sourceType: file | doc
+  sourceType: file | test | doc - source code, test code or document
   sourceId: string - project relative path, the same as File.id or Document.id in the responsibility graph
-  kind: class | func | method | prop | h | block
+  kind: class | func | method | prop | global_const | h | block
   position: {offset, length} - in bytes of the UTF-8 file
   name: string | null - the text of a header; null only for a block
   summary: string - description of the node
+  status: pending | done - indexing progress, see Indexing
 ```
 
-| `sourceType` | Allowed `kind`                    | `name`                            | `position` covers                                                |
-|--------------|-----------------------------------|-----------------------------------|------------------------------------------------------------------|
-| `file`       | `class`, `func`, `method`, `prop` | required                          | the whole declaration with its body                              |
-| `doc`        | `h`, `block`                      | required for `h`, null for `block` | `h`: its section, up to the next header of the same or higher level; `block`: itself |
+| `sourceType`   | Allowed `kind`                                    | `name`                             | `position` covers |
+|----------------|---------------------------------------------------|------------------------------------|-------------------|
+| `file`, `test` | `class`, `func`, `method`, `prop`, `global_const` | required                           | the whole declaration with its body, and the doc comment and attributes directly above it |
+| `doc`          | `h`, `block`                                      | required for `h`, null for `block` | `h`: its section, up to the next header of the same or higher level; `block`: itself |
 
 This table is checked in one place, when a node is saved.
 
+* Names do not have to be unique: overloaded methods, or the `from` methods of two Rust `impl From` blocks, are separate
+  nodes with the same name. A node is found by going down the tree from its file, and is identified by its `id`.
+* `sourceType` belongs to the node, not to the whole file: a Rust file may have `file` nodes and, in its
+  `#[cfg(test)]` module, `test` nodes. What is a test is defined in Tests.
 * A header is the child of the nearest previous header of a lower level (`##` under `#`).
-* A block is one paragraph, list, table or code fence, and is the child of the header above it.
+* A block is one paragraph, list, table, code fence or quote, and is the child of the header above it.
 
 ### Rules
 
 * The structure is derived from the files on disk, which are the source of truth.
 * A file does not have to be in the responsibility graph to have a structure. `sourceId` only uses the same path format,
   so an agent can pass ids from `contextualize` directly.
-* Reindexing a file replaces its nodes in one transaction. A node keeps its id if a node with the same parent, kind and
-  name (for blocks: the same text) existed before. Other ids disappear.
+* A file is indexed once, and again only when its content hash changes.
+* Reindexing a file replaces its nodes in one transaction. A new node takes over the id of the old node with the same
+  parent, kind and name (for blocks: the same text). If there are several, they are paired in the order of their
+  position: the first with the first. The old nodes are read inside the same transaction. Other ids disappear.
 
 ## General Flow
 
 ```
 Indexing:   source -> parser -> block[N] -> description -> embedding -> store
-Searching:  query  -> lexical search by name and description  \
-                   -> vector search by embedding              /  -> merged ranking -> nodes
+Searching:  query  -> embedding -> similarity search -> nodes
 ```
 
 ```
 [AI Agent] --stdio/MCP--> [MCP Gateway] --HTTP + token--> [Backend]      existing tools, unchanged
                                |
                                +--> [Project files]                      read only
-                               +--> [Structure database: nodes, lexical index, vectors]
+                               +--> [Structure database: nodes, descriptions, vectors]
                                +--> [Embedding model]                    optional, local or external, over HTTP
                                +--> [Description model]                  optional, local or external, over HTTP
 ```
 
 The existing tools must keep working when the structure part fails (wrong configuration, unreadable database): the
-structure tools then return a tool error with the reason. A model that does not answer is not such a failure: the
-structure tools work without it.
+structure tools then return a tool error with the reason. A model that does not answer is not such a failure: listing
+and zooming work without it, only a search returns a tool error.
 
 ## Parser
 
@@ -83,13 +89,13 @@ One abstract parser; everything after it works only with its result and knows ne
 ```
 trait StructureParser
   supports(path) -> bool
-  source_type() -> file | doc
   parse(path, source) -> [ParsedBlock]
 
 ParsedBlock
-  kind, name?, position
+  source_type, kind, name?, position
   parent: index of the enclosing block in the list | null
-  signature: string - the declaration without its body; the text for a header
+  signature: string - the declaration without its body; for a global_const with its value, cut to 200 characters;
+    the text for a header
   comment: string | null - the doc comment, without comment marks
 ```
 
@@ -109,14 +115,29 @@ ParsedBlock
 
 | Kind     | TypeScript                                     | Rust                                | PHP                                             |
 |----------|------------------------------------------------|-------------------------------------|-------------------------------------------------|
-| `class`  | class, interface, enum, type alias of an object | struct, enum, union, trait          | class, interface, trait, enum                   |
+| `class`  | class, interface, enum, type alias             | struct, enum, union, trait, type alias | class, interface, trait, enum                   |
 | `func`   | function, function assigned to a top-level `const` | `fn` outside `impl` and `trait` | function                                        |
 | `method` | method, constructor, getter, setter            | `fn` in `impl` or `trait`           | method                                          |
-| `prop`   | property                                       | field                               | property, also one promoted from the constructor |
+| `prop`   | property                                       | field, constant in `impl` or `trait` | property, also one promoted from the constructor, class constant |
+| `global_const` | top-level `const` that is not a function | `const` and `static` outside `impl` and `trait` | `const` and `define` outside a class |
 
 Local variables, imports and anonymous functions are not nodes. Namespaces and modules are not nodes either; their
 contents are. A Rust `impl` block is not a node: its methods belong to the type when the type is in the same file,
-otherwise their `parentId` is null.
+otherwise their `parentId` is null and the type is part of the name (`Searcher.search`).
+A constant inside a function is a local variable.
+
+### Tests
+
+The parser sets `sourceType` to `test` for test code, from the path and the syntax:
+
+| Parser     | The whole file is a test                                                 | Part of a file is a test                              |
+|------------|--------------------------------------------------------------------------|-------------------------------------------------------|
+| TypeScript | `*.test.*`, `*.spec.*`, or in a folder `__tests__`, `tests` or `test`    | -                                                     |
+| Rust       | in a folder `tests`                                                      | a `#[cfg(test)]` module, a function with `#[test]` or `#[tokio::test]` |
+| PHP        | `*Test.php`, or in a folder `tests`                                      | -                                                     |
+
+Helpers and constants inside test code are `test` too. Documents are always `doc`. Calls such as `it("...", () => {})`
+have anonymous functions and are not nodes.
 
 ## Description
 
@@ -125,142 +146,153 @@ Every block gets a `summary`. A model writes it if one is configured.
 * **Interface**: the OpenAI-compatible chat completions API. It covers external providers and local servers (for example
   Ollama or llama.cpp) with the same code; only the URL, key and model name differ.
 * **No model configured**: the summary is the first sentence of `comment`, otherwise `signature`; for a Markdown block,
-  its first sentence, cut to 200 characters. Everything else works the same.
-* **Privacy**: the description model receives source code. Nothing is sent unless `SUMMARY_API_URL` is set, and only
-  files that pass the rules in Indexing are sent. The README must say this next to the variable.
+  its first sentence. It is cut to `SUMMARY_MAX_LENGTH`. Everything else works the same.
+* **Privacy**: the description model receives source code. Nothing is sent to it unless `SUMMARY_MODEL` is set, and
+  only files that pass the rules in Indexing are sent. The README must say this next to the variable.
 
-Order and cost:
+Every block is described on its own, in its own request. It never waits for the summary of its parent or children, so
+blocks are described in any order and a changed method does not cause its class to be described again.
 
-* Blocks are described from the inside out. A `class` is described from its signature, its comment and the summaries of
-  its children, not from its full source.
-* The `prop` blocks of one class are described in one request.
-* A header is not sent: its summary is its text, the same as its name. Neither is a Markdown block under 200
-  characters: it is its own summary.
-* Descriptions are cached by a hash of the model input, the model name and the prompt version. Only changed blocks are
-  described again, also after a file is moved.
-* If a request fails, the summary without a model is used and the block is tried again later.
+| Block            | Model input                                                                  |
+|------------------|------------------------------------------------------------------------------|
+| `class`          | its signature and comment, and the signatures of its direct children         |
+| `func`, `method` | its comment and full source                                                  |
+| `prop`           | its comment and declaration, and the signature of its parent                 |
+| `global_const`   | its comment and declaration                                                  |
+| `h`              | not sent: the summary is its text, the same as its name                      |
+| `block`          | its text; under 200 characters it is not sent and is its own summary         |
+
+* The input is cut to `SUMMARY_MAX_INPUT` characters. The summary is written in `SUMMARY_LANGUAGE` and cut to
+  `SUMMARY_MAX_LENGTH`.
+* Descriptions are cached by a hash of the whole request (prompt, input and model name), so a block is not described
+  again when its file is moved or only other blocks of the file changed.
+* If a request fails, the summary without a model is used and the block stays `pending`.
 
 ## Embedding
 
-An embedding model is used if one is configured; otherwise there are no vectors and the search is lexical.
+An embedding model is used if one is configured. Without it there are no vectors and no search.
 
 * **Interface**: the OpenAI-compatible embeddings API, so external providers and local servers work with the same code.
   Texts are sent in batches.
 * **Prefixes**: some models need a role prefix on every text (`multilingual-e5-small`: `passage: ` and `query: `), others
-  need none. They are configuration, empty by default.
+  need none. They are a property of the model, so they are not configuration: the gateway knows them by the model name
+  (E5 except its `instruct` models, `nomic-embed-text`), uses none for any other model, and logs them at startup.
 * **Vector length** is whatever the model returns. Vectors of different models are not comparable, so all vectors are
   computed again when the model or the passage prefix changes.
-* **Privacy**: the model receives the source string below, not the source code. Without a description model the summary in
-  it may be a signature or a sentence from the file.
+* **Privacy**: the model receives the source string below, not the full source code. It contains signatures, and without
+  a description model also sentences from the file.
 
-The description is embedded together with the place of the node:
+The description is embedded together with the place of the node and a part of its parent:
 
 ```
-source = passagePrefix + join([sourceId, names, summary], "\n")
+source = passagePrefix + join([sourceId, names, parent, summary], "\n")
 ```
 
-`names` are the names from the top-level node down to this one, without null: joined with `.` for a file
-(`Searcher.search`) and with ` > ` for a document. If there are none, the line is left out.
+* `names` are the names from the top-level node down to this one, without null: joined with `.` for a file
+  (`Searcher.search`) and with ` > ` for a document.
+* `parent` is the signature of the enclosing node, only for a file; in a document the headers are already in `names`.
+  The summary of the parent is not used, so a child does not depend on the description of its parent.
+* A part that is empty is left out.
+* The string is cut to `EMBEDDING_MAX_INPUT` characters. The summary is last, so the place is never lost.
 
 ## Indexing
 
-1. Walk the project root, respecting `.gitignore`. Skip `.whogilty/`, binary files, files over 1 MB and symlinks that
-   lead outside the root.
-2. Compare each file with the database: size and modification time, then the content hash if those differ.
-3. Parse the changed files and save their nodes with the summary that needs no model. Remove deleted files. From here
-   on the nodes can be read and found by words.
-4. In the background: describe the new blocks, then embed them and store the vectors. A model that is not configured is
-   skipped.
+1. Walk the project root, respecting `.gitignore`. Skip hidden files and folders, binary and non-UTF-8 files, files over
+   1 MB and symlinks that lead outside the root.
+2. Compare each file with the database: size and modification time, then the content hash if those differ. A file with
+   the same hash is not touched.
+3. Parse the new and changed files and save their nodes. Remove deleted files. From here on the nodes can be read.
+   * A node that took over an old id and has the same `hash` keeps its summary, vector and status.
+   * Any other node becomes `pending`, with the cached description if there is one, otherwise the summary without a
+     model. It keeps its old vector, if any, until the new one is stored.
+4. In the background: for every `pending` node, describe it, embed it, store the vector and set it to `done`. A model
+   that is not configured is skipped.
 
-There is no file watcher. `file_structure` runs steps 1-3 for the requested files only, `search_structure` for the
-whole project. Neither waits for step 4: the answer uses what is ready and reports the progress.
+`hash` covers every text used for the description and the vector of the node, so a node also becomes `pending` when the
+signature of its parent or its path changes.
+
+### Status
+
+* `pending`: at least one configured model has not finished the current content of the node.
+* `done`: all configured models have finished. With no model configured a node is `done` at once.
+* A node whose description fails is still embedded, with the summary without a model, so it can be found, but it stays
+  `pending`.
+* When a model does not answer, step 4 stops. Failed and remaining nodes stay `pending` and are tried again by the next
+  run of step 4.
+* Changing the configuration of a model sets the nodes it affects to `pending`.
+
+### When It Runs
+
+* There is no file watcher and nothing is indexed at startup. `file_structure` runs steps 1-3 for the requested files
+  only, `search_structure` for the whole project; both then start step 4 if there are `pending` nodes.
+* Neither waits for step 4: the answer uses what is ready and reports the progress.
+* A call waits at most 10 seconds for steps 1-3. They go on in the background, and the answer uses what is ready.
+* Step 4 handles every `pending` node of the database, also those added by other processes. If the session ends, the
+  next call of a structure tool, in any session, continues.
 
 ## Search
 
-Both kinds of search run for every query (only the lexical one if there is no embedding model):
+The search is the similarity search defined in [search.md](search.md), with the query prefix of the embedding model.
+Only nodes that have a vector can be found.
 
-* **Lexical**: SQLite FTS5 over the name and the summary, ranked by `bm25`. Names are also indexed split into words
-  (`normalizePath`, `normalize_path` -> `normalize path`). The query is split into words that are escaped, so no
-  input is an FTS syntax error, and matched by a sliding window of 4 words that moves one word at a time: `AND` inside a
-  window, `OR` between windows. A node must contain every word of at least one window, in any of the indexed columns. A
-  query of up to 4 words is one window. The tool descriptions should still ask for key words, not a whole sentence.
-
-  **Stop words** are removed from the query before the windows are built, ignoring case: `the`, `a`, `an`, `and`, `or`,
-  `of`, `to`, `in`, `for`, `with`, `from`, `is` and similar. The dictionary is a short constant list in the code, for
-  English and Russian. It applies only to the lexical query: the index keeps all words, and the embedding model gets the
-  query unchanged. If a query has only stop words, they are kept.
-
-  Example: `Define current user save the Chat message and trigger SentEvent`, without `the` and `and`:
-
-  ```
-     ("Define" AND "current" AND "user" AND "save")
-  OR ("current" AND "user" AND "save" AND "Chat")
-  OR ("user" AND "save" AND "Chat" AND "message")
-  OR ("save" AND "Chat" AND "message" AND "trigger")
-  OR ("Chat" AND "message" AND "trigger" AND "SentEvent")
-  ```
-* **Semantic**: brute-force cosine similarity, as in [embedding.md](embedding.md), but without a similarity threshold,
-  because a useful value depends on the model. Vectors are read from the database for each search and not kept in memory.
-
-Each gives its top 50. The lists are merged by rank, because `bm25` and cosine scores cannot be compared, and each list
-has a weight:
-
-```
-score = w(f) / (60 + rank in FTS) + w(v) / (60 + rank in vector search)
-```
-
-A list that does not contain the node adds nothing. Ranks start at 1. Equal scores are sorted by path and position.
-Filters apply before the top 50 are taken.
-
-`w(f)` and `w(v)` are constants in the code, both `1.0` in the first version. Tuning them, or making them configuration,
-is left for later, when there are real queries to measure on.
-
-If the embedding model is configured but does not answer, the lexical result is returned with a note.
+* The source types to search are a filter, applied before the limit. `search_structure` searches `file` and `doc` by
+  default, so tests never push source code out of the results; tests are found only when `test` is asked for.
+* If no embedding model is configured, a search is a tool error that names `EMBEDDING_MODEL`.
+* If the model does not answer within `MODEL_TIMEOUT`, a search is a tool error with the reason.
 
 ## Database
 
 SQLite (`rusqlite`, bundled). One database is one project.
 
-* `DATABASE_URL` sets its path: a file path or `sqlite://<path>`; a relative path starts at the project root. Any
+* `DATABASE` sets its path: a file path or `sqlite://<path>`; a relative path starts at the project root. Any
   other scheme is a configuration error.
-* If it is empty, the database is `.whogilty/database/files-structure.sqlite` in the project root. The gateway creates
-  the folders, and `.whogilty/.gitignore` with `*`, so the database is never committed.
+* If it is not set, every project has its own database: `.whogilty/database/files-structure.sqlite` in the project
+  root. The gateway creates the folders, and `.whogilty/.gitignore` with `*`, so the database is never committed.
 
-| Table          | Columns                                                                                                  | Index                    |
-|----------------|----------------------------------------------------------------------------------------------------------|--------------------------|
-| `files`        | `path` (key), `size`, `mtime`, `hash`                                                                    |                          |
-| `nodes`        | `id` (key), `parent_id`, `source_type`, `source_id`, `kind`, `offset`, `length`, `name`, `summary`        | `source_id`, `parent_id` |
-| `descriptions` | `hash` (key), `summary`                                                                                  |                          |
-| `vectors`      | `node_id` (key), `vector`                                                                                |                          |
-| `nodes_fts`    | `node_id`, `name`, `name_words`, `summary`                                                               | FTS5                     |
+| Table          | Columns                                                                                                                                  | Index                              |
+|----------------|------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------|
+| `files`        | `path` (key), `size`, `mtime`, `hash`                                                                                                    |                                    |
+| `nodes`        | `id` (key), `parent_id`, `source_type`, `source_id`, `kind`, `offset`, `length`, `name`, `signature`, `summary`, `hash`, `described`, `embedded` | `source_id`, `parent_id`, (`described`, `embedded`) |
+| `descriptions` | `hash` (key), `summary`                                                                                                                  |                                    |
+| `vectors`      | `node_id` (key), `vector`                                                                                                                |                                    |
 
-* Deleting a row of `files` deletes its nodes with their vectors and lexical entries.
+Two small tables hold the state of the work: `models` (`name`, `fingerprint` of the configuration of each model) and
+`background` (`owner`, `expires`: the lock of step 4).
+
+* `described` and `embedded` tell which model has finished the node. `status` is computed from them for the models that
+  the asking process has configured, because processes with different models may use one database.
+* Deleting a row of `files` deletes its nodes with their vectors.
 * The schema version is stored. If it differs from the running binary, everything except `descriptions` is rebuilt, so
   blocks are not described again. The embedding model name and passage prefix are stored too; if they differ from the
-  configuration, only `vectors` is rebuilt.
+  configuration, `vectors` is emptied and all nodes become `pending`.
 * Every agent session starts its own gateway, so several processes may use one database: use WAL mode, a busy timeout
-  and short write transactions. Only one process runs step 4 at a time, held by a lock that expires, so no block is
-  described twice.
+  and short write transactions. Only one process runs step 4 at a time, held by a lock in the database, so no block is
+  described twice. The lock is renewed before every request and expires after twice `MODEL_TIMEOUT`.
 
 ## Configuration
 
-All optional, so existing installations keep working.
+Only `PROJECT_ROOT` is required. Without it, or with a path that is not an existing folder, the structure tools return an
+error that names the variable; the gateway starts and the existing tools work, so existing installations do not break.
+The root is never guessed from the working directory: a wrong one gives ids that do not match the responsibility graph,
+or indexes a whole home folder.
 
 | Variable                   | Default                                                    | Description                                          |
 |----------------------------|------------------------------------------------------------|------------------------------------------------------|
-| `PROJECT_ROOT`             | working directory of the gateway                           | Root that source ids refer to                        |
-| `DATABASE_URL`             | `<project root>/.whogilty/database/files-structure.sqlite` | Structure database                                   |
-| `SUMMARY_API_URL`          | empty: no description model                                | Base URL of the description model                    |
-| `SUMMARY_MODEL`            |                                                            | Model name; required if the URL is set               |
-| `SUMMARY_API_KEY`          | empty                                                      | Key; usually not needed for a local server           |
+| `PROJECT_ROOT`             | required                                                   | Absolute path of the project that source ids refer to |
+| `DATABASE`                 | `<project root>/.whogilty/database/files-structure.sqlite` | Structure database                                   |
+| `MODEL_TIMEOUT`            | `30`                                                       | Seconds to wait for one request to either model      |
+| `MODEL_API_URL`            | empty: no models                                           | Base URL of the server of both models; required if a model is set |
+| `MODEL_API_KEY`            | empty                                                      | Key; usually not needed for a local server           |
+| `SUMMARY_MODEL`            | empty: no description model                                | Name of the description model                        |
 | `SUMMARY_CONCURRENCY`      | `2`                                                        | Parallel requests to the description model           |
-| `EMBEDDING_API_URL`        | empty: lexical search only                                 | Base URL of the embedding model                      |
-| `EMBEDDING_MODEL`          |                                                            | Model name; required if the URL is set               |
-| `EMBEDDING_API_KEY`        | empty                                                      | Key; usually not needed for a local server           |
-| `EMBEDDING_PASSAGE_PREFIX` | empty                                                      | Put before every stored text                         |
-| `EMBEDDING_QUERY_PREFIX`   | empty                                                      | Put before every search string                       |
+| `SUMMARY_LANGUAGE`         | `English`                                                  | Language of the descriptions                         |
+| `SUMMARY_MAX_INPUT`        | `16000`                                                    | Characters of a block sent to the model              |
+| `SUMMARY_MAX_LENGTH`       | `300`                                                      | Characters of a summary                              |
+| `EMBEDDING_MODEL`          | empty: no search                                           | Name of the embedding model                          |
+| `EMBEDDING_MAX_INPUT`      | `1500`                                                     | Characters of a source string sent to the model      |
 
-The two models are independent: one may be local and the other external, or only one may be set.
+Both models are on one server, so the URL and the key are given once. Either model may be left out. A model without the
+URL, or the URL without a model, is a configuration error.
 
 ## Tools
 
@@ -279,20 +311,24 @@ Look inside known files and documents, and zoom deeper step by step.
   query?: string - search inside the start instead of listing it
 }
 <<< {
-  "sources": [{id, type: file | doc, nodes: [Node]}]
+  "sources": [{id, type: file | test | doc, nodes: [Node]}]
   "missing": [path | nodeId] - absent if empty
-  "unsupported": [path] - no parser for this type; absent if empty
-  "indexing": {done, total} - blocks; absent when the index is complete
+  "skipped": [{path, reason}] - a folder, no parser for this type, ignored, too large or not UTF-8; absent if empty
+  "indexing": {done, total} - nodes by status; absent when all are done
 }
 
-Node: {id, kind, name?, summary, lines: [first,last], childs?: [Node], more?: int}
+Node: {id, kind, name?, summary?, lines: [first,last], match?: true, childs?: [Node], more?: int}
 ```
 
 * At least one of `paths` and `nodes` is required.
 * For a path, depth 1 is its top-level nodes. For a node, depth 1 is the node itself with its direct children.
+* Tests are always included. A file with both source and test code has two entries in `sources` with the same `id`, one
+  for each `type`.
 * `more` is the number of direct children that were not returned because of `depth`. To see them, call again with that
   node id.
-* With `query`, the best 10 matches at any depth are returned inside their parents, and `depth` is ignored.
+* `summary` is left out if it is the same as `name`, as for every header.
+* With `query`, the best 10 matches at any depth are returned inside their parents, and `depth` is ignored. The matches
+  have `match: true`; the other nodes are only there to show the place.
 * A path that is absolute, contains `..` or leads outside the root is a tool error.
 
 Example: `{paths: ["backend/src/search/searcher.rs"]}` returns `Hit`, `Entry`, `Searcher` and the free functions;
@@ -300,18 +336,22 @@ Example: `{paths: ["backend/src/search/searcher.rs"]}` returns `Hit`, `Entry`, `
 
 ### search_structure
 
-Find a place in the whole project when the file is not known. Semantic and lexical, as defined in Search. `type` filters
-by `sourceType`.
+Find a place in the whole project when the file is not known. By meaning, as defined in Search. `types` filters by
+`sourceType`; an empty list or an unknown type is a tool error.
 
 ```
->>> {query: string, type?: file | doc, path?: string - only this file or folder, limit?: int - default 10}
+>>> {
+  query: string
+  types?: [file | test | doc] - default [file, doc]
+  path?: string - only this file or folder
+  limit?: int - default 10
+}
 <<< {
   "items": [ - best first
-    {id, sourceId, kind, name?, summary, lines} - name includes the enclosing names: "Searcher.search",
-                                                  "Search > Lexical"; for a block, the names of its headers
+    {id, sourceId, type, kind, name?, summary?, lines} - name includes the enclosing names: "Searcher.search",
+                                                  "Indexing > Status"; for a block, the names of its headers
   ]
-  "indexing": {done, total} - blocks; absent when the index is complete
-  "note": string - only if the search was not complete, for example lexical only
+  "indexing": {done, total} - nodes by status; absent when all are done. Pending nodes may be missing in items
 }
 ```
 
@@ -321,23 +361,25 @@ An `id` can be passed to `file_structure` as a node to zoom in.
 
 Each step can be merged on its own.
 
-1. **Structure**: configuration, database, the abstract parser with its four implementations, indexing steps 1-3,
+1. [x] **Structure**: configuration, database, the abstract parser with its four implementations, indexing steps 1-3,
    `file_structure` without `query`.
-2. **Lexical search**: FTS index, `search_structure`, `query` in `file_structure`.
-3. **Models**: background indexing, the description client with its cache, the embedding client, vectors, merged ranking.
-4. **Delivery**: release build and documentation.
-   * The grammars and SQLite are C code. Check that both release targets still build (`.github/workflows/release.yml`),
-     and compare the size of the binary with the previous release.
-   * Update what says the gateway is stateless: `docs/specs.md`, `README.md`, the comment in
+2. [x] **Models and search**: the walk over the whole project, background indexing with the status, the description client with its cache, the embedding
+   client, vectors, `search_structure`, `query` in `file_structure`.
+3. [ ] **Delivery**: release build and documentation.
+   * [ ] The grammars and SQLite are C code. Check that both release targets still build
+     (`.github/workflows/release.yml`). Linux amd64 builds; macOS arm64 is not checked yet. The Linux binary grew from
+     6.4 MB to 17.4 MB (compressed: from 2.4 MB to 5.1 MB).
+   * [x] Update what says the gateway is stateless: `docs/specs.md`, `README.md`, the comment in
      `mcp-gateway/src/main.rs`. Add the new variables, the tools, and when to call them (`INSTRUCTIONS` in
      `mcp-gateway/src/rpc.rs`, the suggested agent instructions in `README.md`).
 
 Tests use a fake embedding model and a fake description model: no network. They cover at least:
 
-* every parser: kinds, nesting and positions, non-ASCII text, a syntax error;
-* a changed, deleted, moved and ignored file; unchanged blocks are not described again;
+* every parser: kinds, nesting and positions, test code by path and by syntax, global and local constants, non-ASCII text, a syntax error;
+* a changed, deleted, moved and ignored file; an unchanged file is not parsed and unchanged blocks are not described
+  again; several nodes with the same parent, kind and name keep their ids;
+* the status: `pending` after a change or a failed request, `done` after a retry, work continued by another process;
 * zooming by path and by node id, `more`, an unknown node id, a path outside the root;
-* a query found only by words, only by meaning, and by both; a query with FTS syntax in it;
-  queries of 1, 4, 5 and 10 words, with stop words and with nothing else;
+* a search by meaning with each filter, tests found only when asked for, the order of equal scores, the input limits;
 * each model missing or failing, a changed embedding model, two processes on one database, existing tools
   working without the structure part.

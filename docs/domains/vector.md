@@ -1,8 +1,8 @@
 # Vector
 
 The search index: one vector for every searchable element, stored apart from the element itself. The elements are
-described in [unit.md](unit.md) and [skill.md](skill.md); source strings and the search algorithm are in
-[embedding.md](../embedding.md).
+described in [unit.md](unit.md) and [skill.md](skill.md); source strings are in
+[embedding.md](../embedding.md), the search algorithm is in [search.md](../search.md).
 
 ```
 Vector

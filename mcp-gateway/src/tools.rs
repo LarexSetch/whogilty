@@ -1,9 +1,10 @@
-//! The exported tools and their mapping to backend endpoints.
+//! The exported tools and their mapping to backend endpoints and to the structure part.
 
 use serde_json::{json, Value};
 
 use crate::backend::{Backend, Reply};
 use crate::rpc::INVALID_PARAMS;
+use crate::structure::Structure;
 
 const OP_NAMES: &[&str] = &[
     "create_unit",
@@ -186,13 +187,67 @@ is no longer used anywhere in the project.",
                 "required": ["id"]
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true }
+        },
+        {
+            "name": "file_structure",
+            "title": "Look inside files",
+            "description": "See what is inside known source files (TypeScript, Rust, PHP: classes, functions, methods, \
+properties, constants) and Markdown documents (headers, blocks) without reading them, and zoom deeper step by step. \
+Start with `paths`, then pass node ids in `nodes`. `lines` is the first and last line of a node: read only those lines \
+of the file if you need the source. `more` is the number of direct children that were not returned; call again with \
+that node id to see them. `missing` lists unknown paths and node ids, `skipped` files without a structure. A file with \
+source and test code has one entry for each `type`. With `query`, the best matches inside the start are returned in \
+their place, marked with `match`. `indexing` is present while descriptions or vectors are still being made.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "File and document paths relative to the project root: start at their top level."
+                    },
+                    "nodes": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Node ids of earlier answers: start at these nodes."
+                    },
+                    "depth": { "type": "integer", "minimum": 1, "description": "Levels to return below the start, default 1." },
+                    "query": { "type": "string", "description": "Search by meaning inside the start instead of listing it; `depth` is ignored." }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "search_structure",
+            "title": "Search inside files",
+            "description": "Find a place in the source code and Markdown documents of the whole project by meaning, when \
+the file is not known: classes, functions, methods, properties, constants, headers and blocks. `items` are the matches, \
+best first; `lines` is the first and last line: read only those lines of `sourceId` if you need the source. Pass an \
+`id` to file_structure as a node to zoom in. `indexing` is present while nodes are still being indexed: they may be \
+missing in `items`, so call again later if nothing fits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Short description of what you look for." },
+                    "types": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "type": "string", "enum": ["file", "test", "doc"] },
+                        "description": "Source code, test code or documents; default file and doc."
+                    },
+                    "path": { "type": "string", "description": "Only this file or folder, relative to the project root." },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of matches, default 10." }
+                },
+                "required": ["query"]
+            },
+            "annotations": { "readOnlyHint": true }
         }
     ])
 }
 
 /// Handles `tools/call`. Bad arguments become a tool error result the agent can read and fix;
 /// only an unknown tool is a protocol error.
-pub async fn call(backend: &Backend, params: &Value) -> Result<Value, (i64, String)> {
+pub async fn call(backend: &Backend, structure: &Structure, params: &Value) -> Result<Value, (i64, String)> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -244,6 +299,8 @@ pub async fn call(backend: &Backend, params: &Value) -> Result<Value, (i64, Stri
             Ok(id) => return Ok(tool_result(backend.delete(&skill_path(id)).await, &format!("Skill '{id}' removed."))),
             Err(msg) => return Ok(tool_error(msg)),
         },
+        "file_structure" => return Ok(structure_result(structure.file_structure(&args).await)),
+        "search_structure" => return Ok(structure_result(structure.search_structure(&args).await)),
         _ => return Err((INVALID_PARAMS, format!("unknown tool: {name}"))),
     };
     Ok(tool_result(reply, "Done."))
@@ -291,6 +348,13 @@ fn tool_result(reply: Result<Reply, String>, no_content: &str) -> Value {
             false,
         ),
         Ok(Reply { status, body }) => text_result(format!("Backend returned HTTP {status}: {}", compact(&body)), true),
+        Err(msg) => tool_error(msg),
+    }
+}
+
+fn structure_result(answer: Result<Value, String>) -> Value {
+    match answer {
+        Ok(answer) => text_result(compact(&answer), false),
         Err(msg) => tool_error(msg),
     }
 }
@@ -355,7 +419,17 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["contextualize", "expand_file", "mutate_graph", "search_skills", "explain_skill", "create_skill", "remove_skill"]
+            [
+                "contextualize",
+                "expand_file",
+                "mutate_graph",
+                "search_skills",
+                "explain_skill",
+                "create_skill",
+                "remove_skill",
+                "file_structure",
+                "search_structure"
+            ]
         );
     }
 }
