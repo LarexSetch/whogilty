@@ -39,7 +39,7 @@ An evaluation has its own status. It never changes the status of its task.
 | 10 | [Evaluation UI](10-evaluation-ui.md) | ui | 4, 9 | done |
 | 11 | [Replay check](11-replay.md) | evaluator | 8 | done |
 | 12 | [Optimizer loop](12-optimizer.md) | evaluator | 9, 11 | done |
-| 13 | [Approval and promotion](13-approval.md) | backend, ui | 10, 12 | todo |
+| 13 | [Approval and promotion](13-approval.md) | backend, ui | 10, 12 | done (not yet run on whogilty itself) |
 
 Useful results on the way: after step 4 tasks can be managed in the UI; after step 10 every finished task can be
 evaluated and read; after step 13 the pipeline is complete.

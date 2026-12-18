@@ -143,7 +143,7 @@ async fn the_whole_flow_works_with_http_calls() {
         assert_eq!(set_status(&app, &id, status).await, StatusCode::CONFLICT);
     }
     let uri = format!("/api/evaluation/{id}/reject");
-    assert_eq!(call(&app, "POST", &uri, None).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(call(&app, "POST", &uri, Some(json!({}))).await.0, StatusCode::NO_CONTENT);
 
     let end = read(&app, &id).await;
     assert_eq!((&end["status"], &end["error"]), (&json!("rejected"), &json!("a note")));

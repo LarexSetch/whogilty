@@ -6,7 +6,8 @@ Needs: [step 10](10-evaluation-ui.md), [step 12](12-optimizer.md).
 
 ## Proposal
 
-The runner stores it with the evaluation before `review`:
+The runner sends `ops`, `why` and `replay` as soon as the proposal is accepted for a run B. The backend adds `before`
+itself, so that the same code reads the values now and compares them at the approval:
 
 ```
 Proposal

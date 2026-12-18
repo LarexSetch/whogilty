@@ -41,7 +41,7 @@ impl Scene {
         let task = create_at(&app, "done").await;
         let commit = Some(json!({"commit": COMMIT}));
         assert_eq!(call(&app, "PUT", &format!("/api/task/{task}/commit"), commit).await.0, StatusCode::NO_CONTENT);
-        let (status, value) = call(&app, "POST", &format!("/api/task/{task}/evaluation"), None).await;
+        let (status, value) = call(&app, "POST", &format!("/api/task/{task}/evaluation"), Some(json!({}))).await;
         assert_eq!(status, StatusCode::CREATED, "{value}");
         let id = value["id"].as_str().unwrap().to_owned();
         let (status, _) = call(&app, "POST", "/api/evaluation/claim", Some(json!({"lease_seconds": 60}))).await;
@@ -194,7 +194,7 @@ async fn bad_proposals_are_refused() {
     }
     assert_eq!(scene.proposal().await.0, StatusCode::NOT_FOUND);
     for (method, action) in [("PUT", "proposal"), ("GET", "proposal"), ("POST", "approve"), ("POST", "reject")] {
-        let body = (method == "PUT").then(|| proposal(removal(&scene)));
+        let body = (method != "GET").then(|| proposal(removal(&scene)));
         let uri = format!("/api/evaluation/unknown/{action}");
         assert_eq!(call(&scene.app, method, &uri, body.clone()).await.0, StatusCode::NOT_FOUND, "{uri}");
         let uri = format!("/api/evaluation/{}/{action}", scene.id);
@@ -285,7 +285,7 @@ async fn newer_work_is_not_overwritten() {
         // It can be rejected and started again.
         assert_eq!(scene.post("reject", json!({})).await.0, StatusCode::NO_CONTENT);
         let uri = format!("/api/task/{}/evaluation", scene.task);
-        assert_eq!(call(&scene.app, "POST", &uri, None).await.0, StatusCode::CREATED);
+        assert_eq!(call(&scene.app, "POST", &uri, Some(json!({}))).await.0, StatusCode::CREATED);
     }
 
     // Work on other entries does not matter.
