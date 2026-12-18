@@ -6,10 +6,12 @@ pub struct Config {
     pub api_url: String,
     pub api_token: String,
     pub timeout: Duration,
+    /// Whether the task tools are offered.
+    pub task_tools: bool,
 }
 
 impl Config {
-    /// Reads and checks API_URL, API_TOKEN and REQUEST_TIMEOUT. Returns every problem found.
+    /// Reads and checks API_URL, API_TOKEN, REQUEST_TIMEOUT and the optional TASK_TOOLS. Returns every problem found.
     pub fn from_env() -> Result<Self, Vec<String>> {
         let get = variable;
         let mut problems = Vec::new();
@@ -39,16 +41,31 @@ impl Config {
                 }
             },
         };
+        let task_tools = task_tools(get("TASK_TOOLS")).map_err(|e| problems.push(e)).unwrap_or_default();
 
         match (api_url, api_token, timeout) {
             (Some(api_url), Some(api_token), Some(timeout)) if problems.is_empty() => Ok(Self {
                 api_url: api_url.trim_end_matches('/').to_owned(),
                 api_token,
                 timeout,
+                task_tools,
             }),
             _ => Err(problems),
         }
     }
+}
+
+fn task_tools(raw: Option<String>) -> Result<bool, String> {
+    match raw.as_deref() {
+        None | Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(raw) => Err(format!("TASK_TOOLS must be on or off, got '{raw}'")),
+    }
+}
+
+/// PROJECT_ROOT alone: the start commit can be read even if the rest of the structure part has a problem.
+pub fn project_root_from_env() -> Result<PathBuf, String> {
+    project_root(variable("PROJECT_ROOT"))
 }
 
 /// Configuration of the structure part. It is separate: the existing tools work without it.
@@ -210,6 +227,13 @@ mod tests {
         assert!(read(&[("PROJECT_ROOT", "/no/such/folder")]).unwrap_err().contains("PROJECT_ROOT"));
         let config = read(&[("PROJECT_ROOT", env!("CARGO_MANIFEST_DIR"))]).unwrap();
         assert_eq!((config.database, config.summary_max_length), (None, 300));
+    }
+
+    #[test]
+    fn task_tools_are_on_by_default() {
+        let read = |raw: Option<&str>| task_tools(raw.map(str::to_owned));
+        assert_eq!((read(None), read(Some("on")), read(Some("off"))), (Ok(true), Ok(true), Ok(false)));
+        assert!(read(Some("no")).unwrap_err().contains("TASK_TOOLS"));
     }
 
     #[test]

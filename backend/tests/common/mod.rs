@@ -1,5 +1,7 @@
 //! Test helpers shared by the integration tests.
 
+pub mod app;
+
 use whogilty_backend::embed::Embedder;
 
 /// A bag-of-words embedder standing in for the real model: one dimension per hashed word.

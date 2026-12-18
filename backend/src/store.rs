@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Params, Row};
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +66,75 @@ CREATE TABLE IF NOT EXISTS doc_skills (
     PRIMARY KEY (skill_id, doc_id)
 );
 CREATE INDEX IF NOT EXISTS doc_skills_by_doc ON doc_skills(doc_id);
+-- Not part of the graph: no vector and no edges. The statuses are defined in task.rs.
+CREATE TABLE IF NOT EXISTS tasks (
+    id           TEXT PRIMARY KEY,
+    title        TEXT NOT NULL,
+    description  TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    start_commit TEXT,
+    has_snapshot INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS tasks_by_status ON tasks(status);
+-- Not part of the graph either. The statuses and other fixed values are defined in evaluation.rs.
+CREATE TABLE IF NOT EXISTS evaluations (
+    id          TEXT PRIMARY KEY,
+    task_id     TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    status      TEXT NOT NULL,
+    agent       TEXT,
+    error       TEXT,
+    settings    TEXT NOT NULL DEFAULT '{}',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    lease_until TEXT
+);
+CREATE INDEX IF NOT EXISTS evaluations_by_task ON evaluations(task_id);
+CREATE INDEX IF NOT EXISTS evaluations_by_status ON evaluations(status);
+CREATE TABLE IF NOT EXISTS evaluation_runs (
+    id            TEXT PRIMARY KEY,
+    evaluation_id TEXT NOT NULL REFERENCES evaluations(id) ON DELETE CASCADE,
+    arm           TEXT NOT NULL,
+    iteration     INTEGER NOT NULL,
+    metrics       TEXT NOT NULL,
+    score         REAL,
+    UNIQUE (evaluation_id, arm, iteration)
+);
+CREATE TABLE IF NOT EXISTS evaluation_calls (
+    run_id     TEXT NOT NULL REFERENCES evaluation_runs(id) ON DELETE CASCADE,
+    seq        INTEGER NOT NULL,
+    tool       TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    class      TEXT NOT NULL,
+    query      TEXT NOT NULL,
+    item_count INTEGER NOT NULL,
+    utility    REAL,
+    PRIMARY KEY (run_id, seq)
+);
+CREATE TABLE IF NOT EXISTS evaluation_items (
+    run_id     TEXT NOT NULL,
+    seq        INTEGER NOT NULL,
+    rank       INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    ref        TEXT NOT NULL,
+    flag       TEXT NOT NULL,
+    stale      INTEGER NOT NULL,
+    decided_by TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    evidence   TEXT NOT NULL,
+    PRIMARY KEY (run_id, seq, rank),
+    FOREIGN KEY (run_id, seq) REFERENCES evaluation_calls(run_id, seq) ON DELETE CASCADE
+);
+-- The graph changes an evaluation proposes; the JSON columns are defined in proposal.rs.
+CREATE TABLE IF NOT EXISTS evaluation_proposals (
+    evaluation_id TEXT PRIMARY KEY REFERENCES evaluations(id) ON DELETE CASCADE,
+    ops           TEXT NOT NULL,
+    why           TEXT NOT NULL,
+    replay        TEXT NOT NULL,
+    before_values TEXT NOT NULL,
+    units         TEXT NOT NULL
+);
 -- One vector per searchable element. target_id may point into any element table, so there is no
 -- foreign key: the triggers below remove the vector of a deleted element.
 CREATE TABLE IF NOT EXISTS vectors (
@@ -89,7 +158,7 @@ END;
 "#;
 
 /// The schema version `init` leaves the database at.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 11;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FileInfo {
@@ -219,6 +288,15 @@ fn migrate(conn: &Connection) -> Result<()> {
          DROP TABLE IF EXISTS domain_nodes;
          DELETE FROM vectors WHERE target_type = 'domain';",
     )?;
+    // Version 8 only adds the tasks table, which SCHEMA has already created.
+    // Version 9: the start commit of a task and whether it has a snapshot.
+    if !has_column(&tx, "tasks", "start_commit")? {
+        tx.execute_batch("ALTER TABLE tasks ADD COLUMN start_commit TEXT;")?;
+    }
+    if !has_column(&tx, "tasks", "has_snapshot")? {
+        tx.execute_batch("ALTER TABLE tasks ADD COLUMN has_snapshot INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    // Versions 10 and 11 only add the evaluation tables and their proposals, which SCHEMA has already created.
     tx.execute_batch(&format!(
         "CREATE INDEX IF NOT EXISTS units_by_parent ON units(parent_id);
          PRAGMA user_version = {SCHEMA_VERSION};"
@@ -230,6 +308,67 @@ fn migrate(conn: &Connection) -> Result<()> {
 fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
     let names: Vec<String> = rows(conn, &format!("PRAGMA table_info({table})"), [], |r| r.get(1))?;
     Ok(names.iter().any(|n| n == column))
+}
+
+/// Saves a copy of the database without its tasks and evaluations as `target`, see `save_copy`.
+pub fn save_snapshot(conn: &Connection, target: &Path) -> Result<()> {
+    save_copy(conn, target, write_snapshot).with_context(|| format!("saving snapshot {}", target.display()))
+}
+
+/// Saves a complete copy of the database as `target`, see `save_copy`.
+pub fn save_backup(conn: &Connection, target: &Path) -> Result<()> {
+    save_copy(conn, target, write_copy).with_context(|| format!("saving backup {}", target.display()))
+}
+
+/// Replaces an older `target`. The copy is made under a temporary name, so `target` is always complete; a failed copy
+/// leaves no file behind. Must not be called inside a transaction.
+fn save_copy(conn: &Connection, target: &Path, write: fn(&Connection, &Path) -> Result<()>) -> Result<()> {
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
+    }
+    let temp = target.with_extension("tmp");
+    let journal = target.with_extension("tmp-journal");
+    // Left over if the backend was killed during a copy; VACUUM INTO needs a new file.
+    remove_file_if_exists(&temp)?;
+    remove_file_if_exists(&journal)?;
+    let saved = write(conn, &temp).and_then(|()| Ok(std::fs::rename(&temp, target)?));
+    if saved.is_err() {
+        for path in [&temp, &journal] {
+            let _ = remove_file_if_exists(path);
+        }
+    }
+    saved
+}
+
+fn write_copy(conn: &Connection, path: &Path) -> Result<()> {
+    let name = path.to_str().context("the path is not valid UTF-8")?;
+    conn.execute("VACUUM INTO ?1", [name])?;
+    Ok(())
+}
+
+fn write_snapshot(conn: &Connection, path: &Path) -> Result<()> {
+    write_copy(conn, path)?;
+    let copy = Connection::open(path)?;
+    // Every table is named, so this does not depend on foreign keys being on for this connection.
+    // The second VACUUM removes the deleted text from the free pages of the file.
+    copy.execute_batch(
+        "DELETE FROM evaluation_proposals;
+         DELETE FROM evaluation_items;
+         DELETE FROM evaluation_calls;
+         DELETE FROM evaluation_runs;
+         DELETE FROM evaluations;
+         DELETE FROM tasks;
+         VACUUM;",
+    )?;
+    copy.close().map_err(|(_, err)| err)?;
+    Ok(())
+}
+
+pub fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
 }
 
 /// Normalizes a project-relative path used as a file or doc id.

@@ -15,7 +15,11 @@
       <span id="status" class="muted" role="status"></span>
       <button id="refresh" type="button" hidden>Refresh</button>
       <button id="logout" type="button" hidden>Change token</button>
-      <button id="switch-page" type="button" class="primary" hidden>Skills</button>
+      <nav id="pages" class="pages" aria-label="Pages" hidden>
+        <button type="button" data-page="graph">Graph</button>
+        <button type="button" data-page="skills">Skills</button>
+        <button type="button" data-page="tasks">Tasks</button>
+      </nav>
     </header>
 
     <main>
@@ -74,6 +78,98 @@
             </div>
           </form>
           <p id="skill-placeholder" class="skill-placeholder muted">Select a skill or add a new one.</p>
+        </section>
+
+        <section id="tasks-page" class="page" hidden>
+          <div class="tasks-main">
+            <div id="tasks-overview" class="tasks-overview">
+              <div class="tasks-head">
+                <strong>Tasks</strong>
+                <button id="task-add" type="button">Add</button>
+              </div>
+              <div id="task-board" class="task-board"></div>
+            </div>
+            <section id="evaluation-report" class="evaluation-report" aria-label="Evaluation report" hidden>
+              <div class="tasks-head">
+                <strong>Evaluation</strong>
+                <span>
+                  <button id="evaluation-approve" type="button" class="primary" hidden disabled>Approve changes</button>
+                  <button id="evaluation-reject" type="button" class="danger" hidden>Reject</button>
+                  <button id="evaluation-cancel" type="button" class="danger" hidden>Cancel evaluation</button>
+                  <button id="evaluation-back" type="button">Back to the board</button>
+                </span>
+              </div>
+              <div class="evaluation-body">
+                <div id="evaluation-summary"></div>
+                <div id="evaluation-proposal"></div>
+                <h3>Calls</h3>
+                <div class="evaluation-filter">
+                  <label>Run <select id="evaluation-run"></select></label>
+                  <label>
+                    Source
+                    <select id="evaluation-source">
+                      <option value="">All</option>
+                      <option value="default">default</option>
+                      <option value="whogilty">whogilty</option>
+                    </select>
+                  </label>
+                  <label>
+                    Class
+                    <select id="evaluation-class">
+                      <option value="">All</option>
+                      <option value="retrieval">retrieval</option>
+                      <option value="action">action</option>
+                      <option value="unknown">unknown</option>
+                    </select>
+                  </label>
+                </div>
+                <div id="evaluation-calls"></div>
+              </div>
+            </section>
+          </div>
+
+          <form id="task-form" class="skill-form" novalidate hidden>
+            <h2 id="task-form-title">New task</h2>
+            <p id="task-facts" class="muted"></p>
+            <label>
+              <span class="label">Title</span>
+              <input id="task-title" type="text" autocomplete="off" required />
+            </label>
+            <label class="grow">
+              <span class="label">Description</span>
+              <textarea id="task-description" required></textarea>
+            </label>
+            <label id="task-commit-field" hidden>
+              <span class="label">Start commit</span>
+              <input id="task-commit" type="text" maxlength="100" autocomplete="off" spellcheck="false" />
+              <span class="hint muted">
+                The full git hash the work starts from (git rev-parse HEAD). It may stay empty and can be set later, but
+                an evaluation of the task needs it.
+              </span>
+            </label>
+            <div class="skill-form-actions">
+              <button id="task-save" type="submit" class="primary" disabled>Save</button>
+              <button id="task-commit-save" type="button" hidden>Set commit</button>
+              <button id="task-next" type="button" hidden></button>
+              <span class="spacer"></span>
+              <button id="task-delete" type="button" class="danger" hidden>Delete</button>
+            </div>
+            <p id="task-message" role="status"></p>
+            <section id="evaluation-panel" class="evaluation-panel" aria-label="Evaluations" hidden>
+              <h3>Evaluations</h3>
+              <div class="skill-form-actions">
+                <select id="evaluation-agent" aria-label="Agent">
+                  <option value="claude">Claude</option>
+                  <option value="opencode">OpenCode</option>
+                </select>
+                <button id="evaluation-start" type="button" disabled>Evaluate</button>
+              </div>
+              <p id="evaluation-hint" class="muted"></p>
+              <p id="evaluation-message" role="status"></p>
+              <ul id="evaluation-history"></ul>
+            </section>
+          </form>
+          <p id="task-placeholder" class="skill-placeholder muted">Select a task or add a new one.</p>
         </section>
       </div>
     </main>

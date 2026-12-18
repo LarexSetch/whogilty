@@ -4,11 +4,13 @@
 
 mod backend;
 mod config;
+mod git;
 mod rpc;
 mod structure;
 mod tools;
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -16,7 +18,8 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::backend::Backend;
-use crate::config::{Config, StructureConfig};
+use crate::config::{project_root_from_env, Config, StructureConfig};
+use crate::git::Repository;
 use crate::structure::Structure;
 
 #[tokio::main]
@@ -48,9 +51,10 @@ async fn main() -> ExitCode {
     if let Err(problem) = &structure {
         warn!("file_structure and search_structure are not available: {problem}");
     }
+    let tasks = config.task_tools.then(|| Arc::new(Repository::new(project_root_from_env())));
     info!(api_url = %config.api_url, "whogilty MCP gateway started");
 
-    match serve(backend, Structure::new(structure)).await {
+    match serve(backend, Structure::new(structure), tasks).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             error!("{e:#}");
@@ -60,8 +64,8 @@ async fn main() -> ExitCode {
 }
 
 /// Reads newline-delimited JSON-RPC from stdin and handles each message concurrently.
-/// A single writer task serializes responses to stdout.
-async fn serve(backend: Backend, structure: Structure) -> anyhow::Result<()> {
+/// A single writer task serializes responses to stdout. Without `tasks` there are no task tools.
+async fn serve(backend: Backend, structure: Structure, tasks: Option<Arc<Repository>>) -> anyhow::Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -83,10 +87,10 @@ async fn serve(backend: Backend, structure: Structure) -> anyhow::Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let (backend, structure) = (backend.clone(), structure.clone());
+        let (backend, structure, tasks) = (backend.clone(), structure.clone(), tasks.clone());
         let tx = tx.clone();
         tokio::spawn(async move {
-            if let Some(response) = rpc::handle(&backend, &structure, &line).await {
+            if let Some(response) = rpc::handle(&backend, &structure, tasks.as_deref(), &line).await {
                 let _ = tx.send(response.to_string());
             }
         });

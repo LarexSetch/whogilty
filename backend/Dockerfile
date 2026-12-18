@@ -3,6 +3,7 @@ FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
 COPY backend backend
+COPY evaluator evaluator
 COPY mcp-gateway mcp-gateway
 RUN cargo build --release -p whogilty-backend
 # Bake the embedding model into the image: no download at runtime.

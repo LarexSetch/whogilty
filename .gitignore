@@ -5,6 +5,7 @@
 node_modules/
 /ui/dist
 .env
+/runner.yaml
 
 # Vim
 [._]*.sw[a-p]

@@ -15,7 +15,9 @@ Every node has an embedding, so agents can search the graph with a natural-langu
 (English and Russian). The full specification is in [docs/specs.md](docs/specs.md); how texts are embedded and
 searched is in [docs/embedding.md](docs/embedding.md) and [docs/search.md](docs/search.md). The entities are described in
 [docs/domains/unit.md](docs/domains/unit.md), [docs/domains/skill.md](docs/domains/skill.md),
-[docs/domains/vector.md](docs/domains/vector.md) and [docs/domains/domain.md](docs/domains/domain.md).
+[docs/domains/task.md](docs/domains/task.md), [docs/domains/evaluation.md](docs/domains/evaluation.md),
+[docs/domains/vector.md](docs/domains/vector.md) and
+[docs/domains/domain.md](docs/domains/domain.md).
 
 The graph answers "which file is responsible". To answer "where in that file", the MCP gateway can also show the
 structure of source files (TypeScript, Rust, PHP) and Markdown documents, and search in it by meaning:
@@ -29,6 +31,7 @@ structure of source files (TypeScript, Rust, PHP) and Markdown documents, and se
 |----------------|----------------|------------------------------------|---------------------------------------------------------------|
 | Backend        | `backend/`     | Rust, SQLite, fastembed-rs         | REST API, storage, embeddings, token auth                      |
 | MCP Gateway    | `mcp-gateway/` | Rust                               | Stdio MCP server that calls the Backend over HTTP and indexes the structure of project files locally |
+| Evaluation Runner | `evaluator/` | Rust                              | Host program that repeats finished tasks with and without whogilty; in development |
 | Graph UI       | `ui/`          | TypeScript                         | Browser view of the responsibility graph                       |
 | Docker         | `docker-compose.yml`, `docker/router/` | nginx          | Backend + UI behind an nginx router                           |
 
@@ -85,12 +88,18 @@ These variables are checked at startup. The gateway exits with an error if any i
 | `API_TOKEN`       | `token-for-project-a`    | Project token from the backend config    |
 | `REQUEST_TIMEOUT` | `30`                     | HTTP request timeout, in seconds         |
 
+One more variable is optional:
+
+| Variable     | Default | Description                                                                                  |
+|--------------|---------|----------------------------------------------------------------------------------------------|
+| `TASK_TOOLS` | `on`    | `on` or `off`. With `off` the task tools are neither listed nor callable, and the instructions do not mention them |
+
 The tools `file_structure` and `search_structure` have their own variables. Without `PROJECT_ROOT`, or with a wrong
-value, only these two tools return an error. `file_structure` works without any model; searching needs an embedding
-model. Both models are used through one OpenAI-compatible API, local (for example Ollama or llama.cpp) or external, and
-each of them is optional. Without a description model, summaries come from doc comments and signatures. The role
-prefixes that some embedding models need (E5, `nomic-embed-text`) are chosen by the model name, so keep the original
-name in it.
+value, only these two tools return an error; `set_task_status` then starts a task without a start commit.
+`file_structure` works without any model; searching needs an embedding model. Both models are used through one
+OpenAI-compatible API, local (for example Ollama or llama.cpp) or external, and each of them is optional. Without a
+description model, summaries come from doc comments and signatures. The role prefixes that some embedding models need
+(E5, `nomic-embed-text`) are chosen by the model name, so keep the original name in it.
 
 | Variable                   | Default                                                    | Description                                          |
 |----------------------------|------------------------------------------------------------|------------------------------------------------------|
@@ -122,11 +131,15 @@ Set it in `docker-compose.yml`. Leave it empty (the default) when the UI and the
 Docker router.
 
 The UI is editable: it changes data through the backend API with the same token. It asks for an API token on first
-open, keeps it in browser `localStorage`, and shows the project that token belongs to. The button in the top right
-corner switches between two pages:
+open, keeps it in browser `localStorage`, and shows the project that token belongs to. The buttons in the top right
+corner open its three pages:
 
 * **Graph**: the responsibility graph (read-only). Child units are linked to their parent unit by an `involve` line.
 * **Skills**: the list of skills with Add and Delete, and a form to edit a skill's id, description and explanation.
+* **Tasks**: the tasks in four columns, Create, Todo, Progress and Done, and a form to add, edit and delete a task, move
+  it to the next status and set its start commit. A finished task can be evaluated, and the reports of its evaluations
+  can be read here; this needs a running [evaluation runner](#evaluation-runner). Graph changes that an evaluation
+  proposes are shown here and reach the graph only after you approve them.
 
 ## Build and run
 
@@ -142,7 +155,9 @@ make up-local              # or build the images from this checkout and start
 
 * UI: <http://localhost:8080/>
 * API: <http://localhost:8080/api/...>
-* The config and databases live in the mounted folder `./data/`.
+* The config and databases live in the mounted folder `./data/`. Starting a task saves a copy of the project database
+  in `./data/snapshots/`; deleting the task removes it. Approving graph changes saves a backup of the whole database
+  there, `before-<evaluation id>.sqlite`, which is kept until you delete it.
 
 `make up` uses `ghcr.io/larexsetch/whogilty-backend` and `whogilty-ui` (linux/amd64); set
 `REGISTRY=...` for another registry. `make up-local` tags its images `whogilty/*:local`. The first local build
@@ -169,6 +184,23 @@ Or build it from the repository root:
 make mcp    # cargo build --release -p whogilty-mcp
 # binary: target/release/whogilty-mcp
 ```
+
+### Evaluation runner
+
+`whogilty-runner` repeats finished tasks with and without whogilty, each time in its own git worktree, to measure whether
+the graph helps, and scores every search result. It is in development: it runs Claude Code, the adapter for OpenCode is
+not verified yet. If the score is too low, it lets the agent propose graph changes and repeats the run with them; the real
+graph stays as it is until you approve the changes in the UI. Every run, its scoring and every proposal cost
+money: see `maxBudgetUsd` and `maxIterations`. It needs git and Docker and is built from source:
+
+```bash
+cargo build --release -p whogilty-runner
+cp runner.example.yaml runner.yaml          # set paths, tokens and commands; git ignores this file
+target/release/whogilty-runner --check      # RUNNER_CONFIG selects another file
+target/release/whogilty-runner replay <project> <ops.json>   # would this graph change hide results that were used?
+```
+
+Configuration and behaviour: [docs/evaluation-runner.md](docs/evaluation-runner.md).
 
 ### Releases
 
@@ -241,6 +273,10 @@ to your project, and the project token from `data/config.yaml`.
 | `explain_skill` | `GET /api/skill/{id}`      | When a skill applies to the task, to read how to apply it.                       |
 | `create_skill`  | `PUT /api/skill/{id}`      | When a reusable way of working appears, or a skill must change.                  |
 | `remove_skill`  | `DELETE /api/skill/{id}`   | When a skill is no longer used anywhere.                                         |
+| `list_tasks`    | `GET /api/task`            | To see the tasks of the project, all or with one status.                         |
+| `get_task`      | `GET /api/task/{id}`       | Before working on a task, to read its full description.                          |
+| `create_task`   | `POST /api/task`           | To record a new piece of work.                                                   |
+| `set_task_status` | `POST /api/task/{id}/status` | With `progress` before the first change of a task (records the current git commit), with `done` after the last one. |
 | `file_structure` | none: answered by the gateway | To see what is inside known files or documents, and on which lines, before reading them. |
 | `search_structure` | none: answered by the gateway | To find a place in the code or documents by meaning when the file is not known. Needs an embedding model. |
 

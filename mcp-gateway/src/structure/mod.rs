@@ -211,7 +211,7 @@ fn readable(error: anyhow::Error) -> String {
 }
 
 #[cfg(test)]
-mod testing {
+pub(crate) mod testing {
     use std::path::{Path, PathBuf};
 
     pub struct TempDir(PathBuf);

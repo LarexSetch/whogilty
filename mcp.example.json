@@ -8,6 +8,7 @@
         "API_URL": "http://localhost:8080",
         "API_TOKEN": "replace-with-a-long-random-token",
         "REQUEST_TIMEOUT": "30",
+        "TASK_TOOLS": "on",
         "PROJECT_ROOT": "/absolute/path/to/your/project"
       }
     }

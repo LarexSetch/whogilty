@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 
 use crate::backend::{Backend, Reply};
+use crate::git::Repository;
 use crate::rpc::INVALID_PARAMS;
 use crate::structure::Structure;
 
@@ -54,8 +55,18 @@ Create files and docs before linking them. Create a skill with create_skill befo
 
 const SKILL_ID_DESCRIPTION: &str = "Skill id: 10 to 200 latin letters, digits and '-'.";
 
-pub fn definitions() -> Value {
-    json!([
+const TASK_STATUSES: &[&str] = &["create", "todo", "progress", "done"];
+
+pub fn definitions(task_tools: bool) -> Vec<Value> {
+    let mut tools = base_definitions();
+    if task_tools {
+        tools.extend(task_definitions());
+    }
+    tools
+}
+
+fn base_definitions() -> Vec<Value> {
+    let Value::Array(tools) = json!([
         {
             "name": "contextualize",
             "title": "Find responsible units",
@@ -242,18 +253,90 @@ missing in `items`, so call again later if nothing fits.",
             },
             "annotations": { "readOnlyHint": true }
         }
-    ])
+    ]) else {
+        unreachable!("the literal above is an array")
+    };
+    tools
+}
+
+fn task_definitions() -> [Value; 4] {
+    [
+        json!({
+            "name": "list_tasks",
+            "title": "List tasks",
+            "description": "List the tasks of this project, newest first, without their descriptions. A task is a piece of \
+work with the status create, todo, progress or done.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": TASK_STATUSES, "description": "Only tasks with this status." }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "get_task",
+            "title": "Get a task",
+            "description": "Get a task with its full description, status and start commit. Call before working on it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string", "description": "Task id from list_tasks or create_task." } },
+                "required": ["id"]
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "create_task",
+            "title": "Create a task",
+            "description": "Create a task with the status create. Returns its id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Short name of the task." },
+                    "description": { "type": "string", "description": "The complete task, as an agent should get it. It cannot change once the task is started." }
+                },
+                "required": ["title", "description"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
+        }),
+        json!({
+            "name": "set_task_status",
+            "title": "Move a task to its next status",
+            "description": "Move a task one step forward: create -> todo -> progress -> done. Steps cannot be skipped or \
+taken back. Call it with `progress` BEFORE the first change of the code: it records the current git commit and a copy of \
+the graph as the start of the task. Call it with `done` when the work is finished.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Task id from list_tasks or create_task." },
+                    "status": { "type": "string", "enum": TASK_STATUSES, "description": "The next status." }
+                },
+                "required": ["id", "status"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
+        }),
+    ]
 }
 
 /// Handles `tools/call`. Bad arguments become a tool error result the agent can read and fix;
-/// only an unknown tool is a protocol error.
-pub async fn call(backend: &Backend, structure: &Structure, params: &Value) -> Result<Value, (i64, String)> {
+/// only an unknown tool is a protocol error. Without `tasks` the task tools are unknown.
+pub async fn call(
+    backend: &Backend,
+    structure: &Structure,
+    tasks: Option<&Repository>,
+    params: &Value,
+) -> Result<Value, (i64, String)> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
         .ok_or((INVALID_PARAMS, "missing tool name".to_owned()))?;
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
+    if let Some(repository) = tasks {
+        if let Some(result) = call_task_tool(backend, repository, name, &args).await {
+            return Ok(result.unwrap_or_else(tool_error));
+        }
+    }
     let reply = match name {
         "contextualize" => match string_arg(&args, "query") {
             Ok(query) => backend.get("/api/contextualize", &[("query", query)]).await,
@@ -306,9 +389,67 @@ pub async fn call(backend: &Backend, structure: &Structure, params: &Value) -> R
     Ok(tool_result(reply, "Done."))
 }
 
-/// `/api/skill/{id}` with the id percent-encoded, so any input stays one path segment.
+/// `None` if `name` is not a task tool; an error is a message about bad arguments.
+async fn call_task_tool(
+    backend: &Backend,
+    repository: &Repository,
+    name: &str,
+    args: &Value,
+) -> Option<Result<Value, String>> {
+    Some(match name {
+        "list_tasks" => list_tasks(backend, args).await,
+        "get_task" => get_task(backend, args).await,
+        "create_task" => create_task(backend, args).await,
+        "set_task_status" => set_task_status(backend, repository, args).await,
+        _ => return None,
+    })
+}
+
+async fn list_tasks(backend: &Backend, args: &Value) -> Result<Value, String> {
+    let status = match args.get("status") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(("status", string_arg(args, "status")?)),
+    };
+    Ok(tool_result(backend.get("/api/task", status.as_slice()).await, ""))
+}
+
+async fn get_task(backend: &Backend, args: &Value) -> Result<Value, String> {
+    Ok(tool_result(backend.get(&task_path(string_arg(args, "id")?), &[]).await, ""))
+}
+
+async fn create_task(backend: &Backend, args: &Value) -> Result<Value, String> {
+    let body = json!({ "title": string_arg(args, "title")?, "description": string_arg(args, "description")? });
+    Ok(tool_result(backend.post("/api/task", &body).await, ""))
+}
+
+async fn set_task_status(backend: &Backend, repository: &Repository, args: &Value) -> Result<Value, String> {
+    let (id, status) = (string_arg(args, "id")?, string_arg(args, "status")?);
+    let mut body = json!({ "status": status });
+    let mut done = format!("Task '{id}' has the status {status}.");
+    if status == "progress" {
+        let start = repository.start_commit().await;
+        if let Some(commit) = start.commit {
+            done.push_str(&format!(" Start commit: {commit}."));
+            body["commit"] = Value::String(commit);
+        }
+        if let Some(note) = start.note {
+            done.push_str(&format!(" {note}"));
+        }
+    }
+    Ok(tool_result(backend.post(&format!("{}/status", task_path(id)), &body).await, &done))
+}
+
 fn skill_path(id: &str) -> String {
-    let mut path = String::from("/api/skill/");
+    id_path("/api/skill/", id)
+}
+
+fn task_path(id: &str) -> String {
+    id_path("/api/task/", id)
+}
+
+/// `prefix` with the id percent-encoded, so any input stays one path segment.
+fn id_path(prefix: &str, id: &str) -> String {
+    let mut path = String::from(prefix);
     for byte in id.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
             path.push(byte as char);
@@ -338,7 +479,7 @@ fn string_list_arg<'a>(args: &'a Value, name: &str) -> Result<Vec<&'a str>, Stri
 /// `no_content` is the text for a 204 reply, which has no body.
 fn tool_result(reply: Result<Reply, String>, no_content: &str) -> Value {
     match reply {
-        Ok(Reply { status: 200, body }) => text_result(compact(&body), false),
+        Ok(Reply { status: 200 | 201, body }) => text_result(compact(&body), false),
         Ok(Reply { status: 204, .. }) => text_result(no_content.to_owned(), false),
         Ok(Reply { status: 206, body }) => text_result(
             format!(
@@ -411,25 +552,50 @@ mod tests {
 
     #[test]
     fn every_tool_is_listed() {
-        let names: Vec<String> = definitions()
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap().to_owned())
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "contextualize",
-                "expand_file",
-                "mutate_graph",
-                "search_skills",
-                "explain_skill",
-                "create_skill",
-                "remove_skill",
-                "file_structure",
-                "search_structure"
-            ]
-        );
+        let names = |task_tools| -> Vec<String> {
+            definitions(task_tools).iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+        };
+        let base = [
+            "contextualize",
+            "expand_file",
+            "mutate_graph",
+            "search_skills",
+            "explain_skill",
+            "create_skill",
+            "remove_skill",
+            "file_structure",
+            "search_structure",
+        ];
+        assert_eq!(names(false), base);
+        assert_eq!(names(true), [&base[..], &TASK_TOOLS[..]].concat());
+    }
+
+    const TASK_TOOLS: [&str; 4] = ["list_tasks", "get_task", "create_task", "set_task_status"];
+
+    /// The arguments are empty, so no call gets as far as the backend.
+    #[tokio::test]
+    async fn task_tools_are_callable_only_when_they_are_on() {
+        let config = crate::config::Config {
+            api_url: "http://127.0.0.1:1".to_owned(),
+            api_token: "token".to_owned(),
+            timeout: std::time::Duration::from_secs(1),
+            task_tools: true,
+        };
+        let backend = Backend::new(&config).unwrap();
+        let structure = Structure::new(Err("not configured".to_owned()));
+        let repository = Repository::new(Err("not configured".to_owned()));
+        for name in TASK_TOOLS {
+            let params = json!({ "name": name, "arguments": { "status": 1 } });
+            let on = call(&backend, &structure, Some(&repository), &params).await.unwrap();
+            assert_eq!(on["isError"], true, "{name}");
+            let off = call(&backend, &structure, None, &params).await.unwrap_err();
+            assert_eq!(off, (INVALID_PARAMS, format!("unknown tool: {name}")));
+        }
+    }
+
+    #[test]
+    fn created_is_success() {
+        let result = tool_result(Ok(Reply { status: 201, body: json!({"id": "x"}) }), "");
+        assert_eq!((&result["isError"], &result["content"][0]["text"]), (&json!(false), &json!(r#"{"id":"x"}"#)));
     }
 }

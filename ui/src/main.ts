@@ -3,6 +3,7 @@ import "./style.css";
 import { fetchGraph, UnauthorizedError } from "./api";
 import { GraphView } from "./graph";
 import { SkillsView } from "./skills";
+import { TasksView } from "./tasks";
 
 const TOKEN_KEY = "whogilty.token";
 
@@ -17,15 +18,16 @@ const statusLabel = $<HTMLSpanElement>("status");
 const filterInput = $<HTMLInputElement>("filter");
 const refreshButton = $<HTMLButtonElement>("refresh");
 const logoutButton = $<HTMLButtonElement>("logout");
-const switchButton = $<HTMLButtonElement>("switch-page");
-const graphPage = $<HTMLElement>("graph-page");
-const skillsPage = $<HTMLElement>("skills-page");
+const pageNav = $<HTMLElement>("pages");
+const pageButtons = [...pageNav.querySelectorAll<HTMLButtonElement>("button")];
 
-type Page = "graph" | "skills";
+type Page = "graph" | "skills" | "tasks";
+const pages: Record<Page, HTMLElement> = { graph: $("graph-page"), skills: $("skills-page"), tasks: $("tasks-page") };
 let page: Page = "graph";
 
 const graphView = new GraphView($("cy"), $("details"));
 const skillsView = new SkillsView(() => localStorage.getItem(TOKEN_KEY), handleError);
+const tasksView = new TasksView(() => localStorage.getItem(TOKEN_KEY), handleError);
 
 function handleError(error: unknown): void {
   if (error instanceof UnauthorizedError) {
@@ -37,8 +39,9 @@ function handleError(error: unknown): void {
 }
 
 function showLogin(message = ""): void {
+  tasksView.reset();
   view.hidden = true;
-  filterInput.hidden = refreshButton.hidden = logoutButton.hidden = switchButton.hidden = true;
+  filterInput.hidden = refreshButton.hidden = logoutButton.hidden = pageNav.hidden = true;
   projectLabel.textContent = "";
   statusLabel.textContent = "";
   loginError.textContent = message;
@@ -49,17 +52,19 @@ function showLogin(message = ""): void {
 function showView(): void {
   loginForm.hidden = true;
   view.hidden = false;
-  refreshButton.hidden = logoutButton.hidden = switchButton.hidden = false;
+  refreshButton.hidden = logoutButton.hidden = pageNav.hidden = false;
   showPage(page);
 }
 
-/** Shows one page; the switch button names the other one. The filter only applies to the graph. */
+/** Shows one page and marks its button. The filter only applies to the graph. */
 function showPage(next: Page): void {
   page = next;
-  graphPage.hidden = page !== "graph";
-  skillsPage.hidden = page !== "skills";
+  for (const [name, element] of Object.entries(pages)) element.hidden = name !== page;
+  for (const button of pageButtons) {
+    if (button.dataset.page === page) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
   filterInput.hidden = page !== "graph";
-  switchButton.textContent = page === "graph" ? "Skills" : "Graph";
 }
 
 async function loadSkills(): Promise<void> {
@@ -70,6 +75,21 @@ async function loadSkills(): Promise<void> {
   }
 }
 
+async function loadTasks(): Promise<void> {
+  statusLabel.textContent = "Loading…";
+  await tasksView.load();
+  // The columns show the counts.
+  if (statusLabel.textContent === "Loading…") statusLabel.textContent = "";
+}
+
+/** Loads the data of the current page. */
+async function loadPage(): Promise<void> {
+  if (page === "graph") await load();
+  else if (page === "skills") await loadSkills();
+  else await loadTasks();
+}
+
+/** Loads the graph, which also checks the token, and then the current page if it is another one. */
 async function load(): Promise<void> {
   const token = localStorage.getItem(TOKEN_KEY);
   if (!token) {
@@ -85,7 +105,7 @@ async function load(): Promise<void> {
     statusLabel.textContent = `${graph.units.length} units · ${fileCount} file links · ${graph.fileRelations.length} relations`;
     graphView.render(graph);
     graphView.highlight(filterInput.value);
-    if (page === "skills") await loadSkills();
+    if (page !== "graph") await loadPage();
   } catch (error) {
     handleError(error);
   }
@@ -105,17 +125,14 @@ logoutButton.addEventListener("click", () => {
   showLogin();
 });
 
-refreshButton.addEventListener("click", () => void (page === "graph" ? load() : loadSkills()));
+refreshButton.addEventListener("click", () => void loadPage());
 
-switchButton.addEventListener("click", () => {
-  if (page === "graph") {
-    showPage("skills");
-    void loadSkills();
-  } else {
-    showPage("graph");
-    void load();
-  }
-});
+for (const button of pageButtons) {
+  button.addEventListener("click", () => {
+    showPage(button.dataset.page as Page);
+    void loadPage();
+  });
+}
 
 filterInput.addEventListener("input", () => graphView.highlight(filterInput.value));
 

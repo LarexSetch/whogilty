@@ -4,3 +4,4 @@ data
 .fastembed_cache
 ui/node_modules
 ui/dist
+runner.yaml

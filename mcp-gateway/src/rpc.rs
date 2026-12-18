@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use tracing::{debug, warn};
 
 use crate::backend::Backend;
+use crate::git::Repository;
 use crate::structure::Structure;
 use crate::tools;
 
@@ -21,13 +22,22 @@ files and docs, with each file's responsibility and bound (what it must not do),
 - After changing the codebase, call mutate_graph once with all updates, so the graph matches the code.
 - Record a new reusable way of working with create_skill, then link it with mutate_graph.";
 
+const TASK_INSTRUCTIONS: &str = "
+- When you work on a task of the project, read it with get_task, call set_task_status with progress before the first change, and with done when the work is finished.";
+
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 
 /// Handles one incoming line. Returns the response to write, or `None` for notifications.
-pub async fn handle(backend: &Backend, structure: &Structure, line: &str) -> Option<Value> {
+/// Without `tasks` the task tools do not exist.
+pub async fn handle(
+    backend: &Backend,
+    structure: &Structure,
+    tasks: Option<&Repository>,
+    line: &str,
+) -> Option<Value> {
     let message: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(e) => return Some(error(Value::Null, PARSE_ERROR, &format!("parse error: {e}"))),
@@ -50,10 +60,10 @@ pub async fn handle(backend: &Backend, structure: &Structure, line: &str) -> Opt
     let params = message.get("params").cloned().unwrap_or(Value::Null);
 
     let result = match method {
-        "initialize" => Ok(initialize(&params)),
+        "initialize" => Ok(initialize(&params, tasks.is_some())),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools::definitions() })),
-        "tools/call" => tools::call(backend, structure, &params).await,
+        "tools/list" => Ok(json!({ "tools": tools::definitions(tasks.is_some()) })),
+        "tools/call" => tools::call(backend, structure, tasks, &params).await,
         _ => {
             warn!(method, "unsupported method");
             Err((METHOD_NOT_FOUND, format!("method not found: {method}")))
@@ -65,7 +75,7 @@ pub async fn handle(backend: &Backend, structure: &Structure, line: &str) -> Opt
     })
 }
 
-fn initialize(params: &Value) -> Value {
+fn initialize(params: &Value, task_tools: bool) -> Value {
     let requested = params.get("protocolVersion").and_then(Value::as_str);
     let version = requested
         .filter(|v| SUPPORTED_VERSIONS.contains(v))
@@ -74,10 +84,25 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "whogilty", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": INSTRUCTIONS,
+        "instructions": format!("{INSTRUCTIONS}{}", if task_tools { TASK_INSTRUCTIONS } else { "" }),
     })
 }
 
 fn error(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instructions_mention_task_tools_only_when_they_are_on() {
+        for on in [true, false] {
+            let answer = initialize(&Value::Null, on);
+            let instructions = answer["instructions"].as_str().unwrap();
+            assert!(instructions.contains("create_skill"));
+            assert_eq!(instructions.contains("set_task_status"), on);
+        }
+    }
 }

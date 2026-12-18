@@ -38,7 +38,7 @@ pub struct MutateOutcome {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
-enum Op {
+pub(crate) enum Op {
     CreateUnit {
         description: String,
         bound: String,
@@ -119,26 +119,26 @@ enum Op {
 
 /// A parent unit and the child units to link to it or unlink from it.
 #[derive(Debug, Deserialize)]
-struct UnitLinks {
+pub(crate) struct UnitLinks {
     #[serde(rename = "unitId")]
-    unit_id: Option<String>,
+    pub(crate) unit_id: Option<String>,
     #[serde(rename = "unitOpid")]
-    unit_opid: Option<String>,
+    pub(crate) unit_opid: Option<String>,
     /// Each entry is the opid of a create_unit in the batch, or else a unit id.
-    childs: Vec<String>,
+    pub(crate) childs: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct SkillLink {
+pub(crate) struct SkillLink {
     #[serde(rename = "skillId")]
-    skill_id: String,
+    pub(crate) skill_id: String,
     #[serde(rename = "type")]
-    target: SkillTarget,
+    pub(crate) target: SkillTarget,
     #[serde(rename = "targetId")]
-    target_id: Option<String>,
+    pub(crate) target_id: Option<String>,
     /// Only with type unit: the opid of a create_unit anywhere in the batch.
     #[serde(rename = "unitOpid")]
-    unit_opid: Option<String>,
+    pub(crate) unit_opid: Option<String>,
 }
 
 /// Units created in this batch, for `unitOpid` references.
@@ -177,6 +177,14 @@ impl Created {
 /// order. Never fails because of a single op: op errors are collected in `err`. Fails only on
 /// database errors outside the ops (begin/commit).
 pub fn apply_batch(conn: &mut Connection, embedder: &dyn Embedder, ops: &[Value]) -> Result<MutateOutcome> {
+    let mut tx = conn.transaction()?;
+    let outcome = apply_ops(&mut tx, embedder, ops)?;
+    tx.commit()?;
+    Ok(outcome)
+}
+
+/// `apply_batch` inside the transaction of the caller, who decides whether a batch with errors is kept.
+pub(crate) fn apply_ops(tx: &mut Transaction<'_>, embedder: &dyn Embedder, ops: &[Value]) -> Result<MutateOutcome> {
     let opids: Vec<String> = ops
         .iter()
         .enumerate()
@@ -193,10 +201,9 @@ pub fn apply_batch(conn: &mut Connection, embedder: &dyn Embedder, ops: &[Value]
         ids: HashMap::new(),
     };
     let mut results: Vec<(usize, std::result::Result<OpOk, OpErr>)> = Vec::with_capacity(ops.len());
-    let mut tx = conn.transaction()?;
     for i in order {
         let opid = opids[i].clone();
-        match run_op(&mut tx, embedder, &created, &ops[i]) {
+        match run_op(tx, embedder, &created, &ops[i]) {
             Ok((id, is_create_unit)) => {
                 if let (true, Some(id)) = (is_create_unit, &id) {
                     created.ids.insert(opid.clone(), id.clone());
@@ -206,7 +213,6 @@ pub fn apply_batch(conn: &mut Connection, embedder: &dyn Embedder, ops: &[Value]
             Err(e) => results.push((i, Err(OpErr { opid, msg: format!("{e:#}") }))),
         }
     }
-    tx.commit()?;
 
     results.sort_by_key(|(i, _)| *i);
     let mut outcome = MutateOutcome::default();
@@ -219,13 +225,17 @@ pub fn apply_batch(conn: &mut Connection, embedder: &dyn Embedder, ops: &[Value]
     Ok(outcome)
 }
 
+pub(crate) fn parse_op(raw: &Value) -> Result<Op> {
+    serde_json::from_value(raw.clone()).map_err(|e| anyhow!("invalid op: {e}"))
+}
+
 fn run_op(
     tx: &mut Transaction<'_>,
     embedder: &dyn Embedder,
     created: &Created,
     raw: &Value,
 ) -> Result<(Option<String>, bool)> {
-    let op: Op = serde_json::from_value(raw.clone()).map_err(|e| anyhow!("invalid op: {e}"))?;
+    let op = parse_op(raw)?;
     let savepoint = tx.savepoint()?;
     // On error the savepoint is dropped, which rolls back everything this op did.
     let id = apply_op(&savepoint, embedder, created, &op)?;

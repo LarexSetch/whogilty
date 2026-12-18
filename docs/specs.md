@@ -16,6 +16,8 @@ The vertices and edges of the graph are defined per domain:
 
 * [domains/unit.md](domains/unit.md) - `Unit`, `File`, `Document` and their edges: `relatesTo`, `contains`, `involves` (unit hierarchy)
 * [domains/skill.md](domains/skill.md) - `Skill` and its edge `SkillUsed`
+* [domains/task.md](domains/task.md) - `Task`: a piece of work with a status; stored per project, but not part of the graph
+* [domains/evaluation.md](domains/evaluation.md) - `Evaluation`, `Run`, `ToolCall`, `ToolItem`: whether whogilty helped in a finished task; stored per project, but not part of the graph
 * [domains/vector.md](domains/vector.md) - `Vector`: the search index, one vector per unit, file, document and skill
 * [domains/domain.md](domains/domain.md) - `Domain`, `Context`, `Glossary`, `Entity`, `ValueObject`, `Operation` and their relations (specification only: not stored or served by the backend yet)
 
@@ -186,6 +188,162 @@ Removes the skill and all its `SkillUsed` edges. The linked units, files and doc
 <<< 204
 ```
 
+## Tasks
+
+Tasks are defined in [domains/task.md](domains/task.md), with the allowed status changes and when the text can be edited.
+
+```
+>>> GET /api/task[?status=<status>] <<< 200
+{
+  "items": [{id,title,status,created_at,updated_at}] - newest first
+}
+<<< 422 - unknown status
+
+>>> POST /api/task
+{title,description}
+<<< 201 {id}
+<<< 422 - title or description is missing or empty
+
+>>> GET /api/task/{id} <<< 200
+{id,title,description,status,start_commit,has_snapshot,created_at,updated_at}
+<<< 404 - unknown id
+
+>>> PUT /api/task/{id}
+{title,description}
+<<< 204
+<<< 404 - unknown id
+<<< 409 - the task is already started (progress or done)
+<<< 422 - title or description is missing or empty
+
+>>> POST /api/task/{id}/status
+{status, commit?} - commit: the full hash of the start commit, only with status "progress"
+<<< 204 - with status "progress" a snapshot of the project database was saved as well
+<<< 404 - unknown id
+<<< 409 - the status of the task does not allow this change
+<<< 422 - unknown status, commit is not a full hash, or commit with another status
+
+>>> PUT /api/task/{id}/commit
+{commit}
+<<< 204
+<<< 404 - unknown id
+<<< 409 - the task is not started yet (create or todo), or it has an evaluation
+<<< 422 - commit is missing or not a full hash (40 or 64 hex digits)
+
+>>> GET /api/task/{id}/snapshot
+<<< 200 - the SQLite file (application/vnd.sqlite3), without tasks and evaluations
+<<< 404 - unknown id, or the task has no snapshot
+
+>>> DELETE /api/task/{id}
+<<< 204 - also for an unknown id; the snapshot and the evaluations are deleted too
+<<< 409 - the task has an active evaluation
+```
+
+A refused request changes nothing.
+
+## Copy of the Current Graph
+
+For the [replay check](evaluation-runner.md#replay-check). The same content as the snapshot of a task, but of the graph as it is now. Nothing is kept on the Backend.
+
+```
+>>> GET /api/graph/snapshot
+<<< 200 - the SQLite file (application/vnd.sqlite3), without tasks and evaluations
+```
+
+## Evaluations
+
+Evaluations are defined in [domains/evaluation.md](domains/evaluation.md), with the allowed status changes and the lease.
+
+```
+Evaluation = {id,task_id,status,agent,error,settings,created_at,updated_at,lease_until}
+Run        = {id,evaluation_id,arm,iteration,metrics,score}
+
+>>> POST /api/task/{id}/evaluation
+{agent?} - claude or opencode; missing: the default agent of the runner
+<<< 201 {id}
+<<< 404 - unknown task
+<<< 409 - the task has an evaluation that is active or in review
+<<< 422 - unknown agent, or the task is not done, has no start commit or has no snapshot
+
+>>> GET /api/task/{id}/evaluation <<< 200
+{
+  "items": [Evaluation] - newest first
+}
+<<< 404 - unknown task
+
+>>> GET /api/evaluation/{id} <<< 200
+{...Evaluation, runs: [Run]} - the default run first, then by iteration; without calls
+<<< 404 - unknown id
+
+>>> GET /api/evaluation/{id}/run/{run} <<< 200
+{...Run, calls: [{seq,tool,source,class,query,item_count,utility,
+  items: [{rank,kind,ref,flag,stale,decided_by,reason,evidence}]}]}
+<<< 404 - unknown evaluation, or it has no such run
+
+>>> POST /api/evaluation/{id}/cancel
+<<< 204
+<<< 404 - unknown id
+<<< 409 - not active
+
+>>> GET /api/evaluation/{id}/proposal <<< 200
+{ops, why, replay, before: [{kind,id,value}], units: {id: description}}
+<<< 404 - unknown evaluation, or it has no proposal
+
+>>> POST /api/evaluation/{id}/approve
+<<< 204 - all ops are applied to the real graph, a backup was saved before
+<<< 404 - unknown id
+<<< 409 - not in review, without a proposal, the graph has changed since the proposal (names every changed entry), or an op failed (names every failed op)
+
+>>> POST /api/evaluation/{id}/reject
+{reason?}
+<<< 204
+<<< 404 - unknown id
+<<< 409 - not in review
+```
+
+See [Approval](domains/evaluation.md#approval).
+
+For the runner. `lease_seconds` is a whole number from 1 to 86400.
+
+```
+>>> POST /api/evaluation/claim
+{lease_seconds}
+<<< 200 {evaluation: Evaluation, task: Task} - the oldest queued one, now running
+<<< 204 - nothing is queued
+<<< 422 - bad lease_seconds
+
+>>> POST /api/evaluation/{id}/lease
+{lease_seconds} - from now on
+<<< 204
+<<< 404 - unknown id
+<<< 409 - not claimed, canceled or ended: the runner must stop
+<<< 422 - bad lease_seconds
+
+>>> POST /api/evaluation/{id}/status
+{status, error?, settings?} - a missing error or settings keeps the saved one
+<<< 204
+<<< 404 - unknown id
+<<< 409 - the status of the evaluation does not allow this change; queued to running needs a claim; accepted and rejected need approve and reject
+<<< 422 - unknown status, or settings is not an object
+
+>>> PUT /api/evaluation/{id}/run/{run}
+{arm,iteration,metrics,score,calls} - the whole report, at most 10 MB; calls as in the answer above
+<<< 204 - repeating it replaces the run
+<<< 404 - unknown evaluation
+<<< 409 - not claimed, canceled or ended; the run belongs to another evaluation; or another run has this arm and iteration
+<<< 413 - the report is too large
+<<< 422 - run is not a uuid, or the report breaks a rule of the entities
+
+>>> PUT /api/evaluation/{id}/proposal
+{ops, why, replay} - at most 10 MB
+<<< 204 - repeating it replaces the proposal
+<<< 404 - unknown evaluation
+<<< 409 - not claimed, canceled or ended
+<<< 413 - the proposal is too large
+<<< 422 - no ops, an unknown op or remove_unit, or an op without an opid of its own or without a reason
+```
+
+A refused request changes nothing.
+
 # Architecture
 
 ```
@@ -197,6 +355,7 @@ Removes the skill and all its `SkillUsed` edges. The linked units, files and doc
 ```
 
 * MCP Gateway - runs locally on the side where the agent is located and communicates over HTTP with authorization. It also parses, stores and searches the structure of project files on its own ([file-structure.md](file-structure.md)); this never goes to the Backend
+* Evaluation Runner - runs on the host next to the source, takes queued evaluations from the Backend and repeats their tasks in git worktrees, see [evaluation-runner.md](evaluation-runner.md). The Backend never starts anything
 * Graph UI - displays the interface with data
 * Docker - assembles all applications into a common chain
   * Backend - compiled binary with a mounted database and the `multilingual-e5-small` model baked into the Docker image at build time (no runtime download).
@@ -245,7 +404,15 @@ API_TOKEN=
 REQUEST_TIMEOUT=
 ```
 
-The structure part has its own variables, of which only `PROJECT_ROOT` is required. A problem with them disables only its tools. They are listed in [file-structure.md](file-structure.md#configuration).
+Optional:
+
+```
+TASK_TOOLS=on|off   # default on; any other value is an error at launch
+```
+
+With `off` the four task tools are neither listed nor callable, and the instructions do not mention them.
+
+The structure part has its own variables, of which only `PROJECT_ROOT` is required. A problem with them disables only its tools. `PROJECT_ROOT` is also where `set_task_status` reads the start commit. They are listed in [file-structure.md](file-structure.md#configuration).
 
 ## Exported Tools
 
@@ -256,20 +423,49 @@ The structure part has its own variables, of which only `PROJECT_ROOT` is requir
 * explain_skill (`GET /api/skill/{id}`) - get the full explanation of a skill. Call when a skill returned by search_skills, contextualize or expand_file applies to the current task
 * create_skill (`PUT /api/skill/{id}`) - create a skill, or replace the description and explanation of an existing one; input {id,description,explanation}. Call when a reusable way of doing work appears in the project, or an existing skill must change
 * remove_skill (`DELETE /api/skill/{id}`) - remove a skill with all its links. Call when a skill is no longer used anywhere in the project
+* list_tasks (`GET /api/task`) - list the tasks, newest first; input {status?}
+* get_task (`GET /api/task/{id}`) - get a task with its description; input {id}
+* create_task (`POST /api/task`) - create a task; input {title,description}
+* set_task_status (`POST /api/task/{id}/status`) - move a task to the next status; input {id,status}. Call it with `progress` before the first change. See [Start Commit](#start-commit)
 * file_structure (no Backend call) - see what is inside known files and documents, with line numbers, and zoom deeper; with a query, search inside them. Call before reading a whole file
 * search_structure (no Backend call) - find a place in the source code and documents of the project by meaning. Call when the file is not known. Needs an embedding model
 
-The last two are defined in [file-structure.md](file-structure.md#tools).
+The last two are defined in [file-structure.md](file-structure.md#tools). Tasks are edited and deleted only in the UI.
+
+### Start Commit
+
+With `status: "progress"` the gateway runs `git rev-parse HEAD` in `PROJECT_ROOT`, directly and not through a shell, and sends the result as `commit`. The task starts in any case, and the answer says what is missing:
+
+* Without a usable `PROJECT_ROOT`, git, a repository or a commit, no commit is sent, and it must be set in the UI
+* With uncommitted changes, including untracked files, the commit is sent, but an evaluation will not see these changes
 
 ## Graph UI Requirements
 
 * Implements rendering of the graphical interface using the provided token (which is saved in the browser for sharing between sessions)
 * UI is editable: it may change data through the Backend API with the same token
-* A button in the top right corner switches between two pages: Graph and Skills
+* One button per page in the top right corner: Graph, Skills and Tasks. The button of the current page is marked
 * Graph page: displays the graph of relations between elements while attempting to arrange all objects with minimal crossings. Skills are not shown here. The unit hierarchy is drawn as lines `Unit -involve-> Child unit` (no nested blocks), and the details of a unit list its parent and child units
 * Skills page is split into two parts. Skills are shown only on this page:
   * Sidebar: the list of all skills, an Add button, and a Delete button on each skill (`DELETE /api/skill/{id}`)
   * Editing: a form with 3 fields (id, description, explanation) for the skill selected in the sidebar, or for a new one after Add; saving sends `PUT /api/skill/{id}`. The id field is editable only for a new skill. All three fields are required: Save is refused while any field is empty or the id does not match the id format, and a 400 or 422 from the backend is shown next to the form without changing the saved skill
+* Tasks page is split into two parts:
+  * Board: four columns, Create, Todo, Progress and Done, each with the number of its tasks, newest first, and an Add button
+  * Details of the selected task: title, description, status, dates, start commit and whether a snapshot exists. Add opens an empty form
+  * Title and description are editable only in Create and Todo
+  * One button moves the task to the next status. Unsaved text must be saved first. Starting a task asks for the start commit, which may stay empty, and explains that an evaluation needs it. The start commit can be set or corrected in Progress and Done
+  * Delete asks for confirmation and says that the snapshot and the evaluations are deleted too
+  * Errors are shown next to the form and keep what was typed
+  * Task text can come from agents, so it is only ever set as text, never as HTML
+* [Evaluations](domains/evaluation.md) of a task are on the Tasks page:
+  * The card of a Done task shows the status and the score of its last evaluation
+  * A Done task has an Evaluate button with the choice Claude or OpenCode. If the task cannot be evaluated, the button is disabled and the reason is shown: no start commit, no snapshot, one is already running or waits for a review. Below it is the list of its evaluations
+  * If an evaluation stays `queued` for more than a minute, the page says that the runner may not be running
+  * An opened report takes the place of the board: summary with one sentence why it passed or not, comparison of A and B with the difference, score of every iteration of B. `Not comparable` and `contaminated` are shown with their reason. See [evaluation-runner.md](evaluation-runner.md#comparison) for the metrics
+  * The calls are loaded only when a run is selected, with a filter by source and class. A call opens to its items with flag, `stale` mark, reason, evidence, and whether a rule or the Critic decided. Flags are shown with a sign and their name, not only by color
+  * The state is refreshed every 5 seconds, only while an evaluation is active and the page is visible. A refresh closes nothing that is open, unless the run itself was reported again
+  * Cancel asks for confirmation
+  * In `review`, `accepted` and `rejected` the report shows the proposed graph changes: each one in words with the values before and after and its reason, the score before and after, and the result of the replay check with a warning if it was weak or not checked
+  * Approve asks for confirmation and names the number of added, changed and removed entries and links. Reject asks for a reason, which may stay empty. There is no partial approval
 
 ## Configuration
 
