@@ -1,8 +1,6 @@
 /target
 /data/*
 !/data/.gitkeep
-# The shared graph of whogilty itself; other databases and the config (tokens) stay private
-!/data/whogilty.sqlite
 .fastembed_cache/
 node_modules/
 /ui/dist

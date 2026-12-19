@@ -38,3 +38,4 @@ config:
     database: "./project-a.sqlite"
     # Optional: the files of the project on this computer, for file_structure, search_structure and start commits.
     # projectRoot: "/projects/project-a"
+
