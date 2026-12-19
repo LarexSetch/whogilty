@@ -9,7 +9,7 @@ use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::config::Config;
 use crate::embed::Embedder;
@@ -20,10 +20,13 @@ use crate::proposal::{Proposal, ProposalReport};
 use crate::query::{Context, Expansion, Graph};
 use crate::skill::{Skill, SkillError};
 use crate::store::{normalize_path, SkillRef};
+use crate::structure::{Described, Description, FileRef, FileUpload};
 use crate::task::{Status, Task, TaskError, TaskRef};
 
 /// Axum allows 2 MB by default; a long run with a reason for every item can be larger.
 const REPORT_LIMIT: usize = 10 * 1024 * 1024;
+/// The structure of several files.
+const STRUCTURE_LIMIT: usize = 32 * 1024 * 1024;
 
 pub struct AppState {
     project: Arc<Project>,
@@ -59,6 +62,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/graph/snapshot", get(graph_snapshot))
         .route("/api/skill", get(search_skills))
         .route("/api/skill/{id}", get(get_skill).put(put_skill).delete(delete_skill))
+        .route("/api/structure", get(view_structure))
+        .route(
+            "/api/structure/files",
+            get(structure_files).put(put_structure).layer(DefaultBodyLimit::max(STRUCTURE_LIMIT)),
+        )
+        .route("/api/structure/files/delete", post(delete_structure))
+        .route("/api/structure/search", get(search_structure))
+        .route("/api/structure/undescribed", get(undescribed_structure))
+        .route("/api/structure/descriptions", post(describe_structure))
         .route("/api/task", get(list_tasks).post(create_task))
         .route("/api/task/{id}", get(get_task).put(update_task).delete(delete_task))
         .route("/api/task/{id}/status", post(set_task_status))
@@ -475,6 +487,132 @@ async fn reject_evaluation(
     let reason = body.and_then(|Json(body)| body.reason);
     blocking_task(move || project.reject_evaluation(&id, reason.as_deref())).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn structure_files(Extension(project): Extension<Arc<Project>>) -> Result<Json<Items<FileRef>>, ApiError> {
+    Ok(Json(Items { items: blocking(move || project.structure_files()).await? }))
+}
+
+#[derive(Deserialize)]
+struct ItemsBody<T> {
+    items: Vec<T>,
+}
+
+async fn put_structure(
+    State(state): State<Arc<AppState>>,
+    Extension(project): Extension<Arc<Project>>,
+    Json(body): Json<ItemsBody<FileUpload>>,
+) -> Result<StatusCode, ApiError> {
+    blocking_task(move || project.put_structure(&body.items)).await?;
+    embed_structure(state);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct PathsBody {
+    paths: Vec<String>,
+}
+
+async fn delete_structure(
+    Extension(project): Extension<Arc<Project>>,
+    Json(body): Json<PathsBody>,
+) -> Result<StatusCode, ApiError> {
+    blocking(move || project.delete_structure(&body.paths)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Query parameters that can be repeated.
+struct Params(Vec<(String, String)>);
+
+impl Params {
+    fn all(&self, name: &str) -> Vec<String> {
+        self.0.iter().filter(|(n, v)| n == name && !v.trim().is_empty()).map(|(_, v)| v.trim().to_owned()).collect()
+    }
+
+    fn paths(&self) -> Result<Vec<String>, ApiError> {
+        let paths = self.all("path").iter().map(|raw| normalize_path(raw)).collect::<anyhow::Result<_>>();
+        paths.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))
+    }
+
+    /// One file or folder. `.` is the whole project.
+    fn folder(&self) -> Result<Option<String>, ApiError> {
+        let path = self.paths()?.into_iter().next().map(|path| path.trim_end_matches('/').to_owned());
+        Ok(path.filter(|path| path != "."))
+    }
+
+    fn number(&self, name: &str, default: usize) -> Result<usize, ApiError> {
+        let Some(raw) = self.all(name).into_iter().next() else { return Ok(default) };
+        let number = raw.parse().ok().filter(|n| (1..=1000).contains(n));
+        number.ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, format!("{name} must be 1 to 1000, got '{raw}'")))
+    }
+}
+
+async fn view_structure(
+    Extension(project): Extension<Arc<Project>>,
+    Query(params): Query<Vec<(String, String)>>,
+) -> Result<Json<Value>, ApiError> {
+    let params = Params(params);
+    let (paths, nodes, depth) = (params.paths()?, params.all("node"), params.number("depth", 1)?);
+    if paths.is_empty() && nodes.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "at least one path or node is required"));
+    }
+    blocking(move || project.structure(&paths, &nodes, depth)).await.map(Json)
+}
+
+async fn search_structure(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<Vec<(String, String)>>,
+) -> Result<Json<Value>, ApiError> {
+    let params = Params(params);
+    let (path, limit) = (params.folder()?, params.number("limit", 10)?);
+    let Some(query) = params.all("query").into_iter().next() else {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "query must not be empty"));
+    };
+    let mut types = params.all("type");
+    if let Some(unknown) = types.iter().find(|t| !["file", "test", "doc"].contains(&t.as_str())) {
+        let problem = format!("unknown type '{unknown}', expected file, test or doc");
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, problem));
+    }
+    if types.is_empty() {
+        types = vec!["file".to_owned(), "doc".to_owned()];
+    }
+    let searched = state.clone();
+    let answer = blocking(move || {
+        searched.project.search_structure(searched.embedder.as_ref(), &query, &types, path.as_deref(), limit)
+    })
+    .await?;
+    if answer.get("indexing").is_some() {
+        embed_structure(state);
+    }
+    Ok(Json(answer))
+}
+
+async fn undescribed_structure(
+    Extension(project): Extension<Arc<Project>>,
+    Query(params): Query<Vec<(String, String)>>,
+) -> Result<Json<Value>, ApiError> {
+    let params = Params(params);
+    let (path, limit) = (params.folder()?, params.number("limit", 50)?);
+    blocking(move || project.undescribed_structure(path.as_deref(), limit)).await.map(Json)
+}
+
+async fn describe_structure(
+    State(state): State<Arc<AppState>>,
+    Extension(project): Extension<Arc<Project>>,
+    Json(body): Json<ItemsBody<Description>>,
+) -> Result<Json<Described>, ApiError> {
+    let result = blocking_task(move || project.describe_structure(&body.items)).await?;
+    embed_structure(state);
+    Ok(Json(result))
+}
+
+/// Makes missing vectors in the background. Its own thread: the runtime would wait for it when the server stops.
+fn embed_structure(state: Arc<AppState>) {
+    std::thread::spawn(move || {
+        if let Err(err) = state.project.embed_structure(state.embedder.as_ref()) {
+            warn!("the structure is not embedded completely, the next change or search continues: {err:#}");
+        }
+    });
 }
 
 fn task_error(err: TaskError) -> ApiError {

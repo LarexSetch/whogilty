@@ -11,24 +11,19 @@ similarityThreshold: 0.35
 # Whether the MCP server offers the task tools. Optional, default true.
 taskTools: true
 
-# External models, each with its own server. At most one of each kind.
-#   kind:  embedding or summary
+# The external embedding model, exactly one.
+#   kind:  embedding
 #   host:  base URL of an OpenAI-compatible API: Ollama, llama.cpp, a cloud service, ...
 #          From Docker, a server on this computer is http://host.docker.internal:<port>.
 #   token: may be empty for a local server
 #   name:  of the model
 models:
-  # Required. Receives the texts of the graph, and names, signatures and summaries of project files.
+  # Receives the texts of the graph, and names, signatures and descriptions of project files.
   # You may change it at any time. Then stop the server and run `whogilty reindex`: vectors of different models do not match.
   - kind: embedding
     host: "http://localhost:11434/v1"
     token: ""
     name: "multilingual-e5-small"
-  # Optional: writes descriptions of code for file_structure and search_structure. It RECEIVES SOURCE CODE.
-  # - kind: summary
-  #   host: "http://localhost:11434/v1"
-  #   token: ""
-  #   name: "qwen2.5-coder:7b"
 
 # The project: exactly one entry. For another project run another whogilty, with its own config and port.
 # projectName is only a label, for the logs.
@@ -36,6 +31,6 @@ config:
   - projectName: "project-a"
     # Everything of the project: graph, skills, tasks, evaluations and the structure of its files.
     database: "./project-a.sqlite"
-    # Optional: the files of the project on this computer, for file_structure, search_structure and start commits.
-    # projectRoot: "/projects/project-a"
 
+# The server never reads the files of the project. `whogilty-runner index` sends their structure, see
+# docs/file-structure.md.

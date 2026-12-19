@@ -36,6 +36,12 @@ impl Repository {
         exists.map(drop).with_context(|| format!("the start commit {commit} is not in the repository"))
     }
 
+    /// The current commit; `None` if there is none yet.
+    pub async fn head(&self) -> Option<String> {
+        let output = git(&self.root, &["rev-parse", "--verify", "--quiet", "HEAD"]).await.ok()?;
+        Some(String::from_utf8_lossy(&output).trim().to_owned())
+    }
+
     /// All branches, tags and stashes with the object they point to.
     pub async fn refs(&self) -> Result<BTreeMap<String, String>> {
         let output = git(&self.root, &["for-each-ref", "--format=%(refname) %(objectname)"]).await?;

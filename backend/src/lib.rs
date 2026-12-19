@@ -11,4 +11,5 @@ pub mod query;
 pub mod search;
 pub mod skill;
 pub mod store;
+pub mod structure;
 pub mod task;

@@ -33,6 +33,7 @@ How vectors are computed for `Unit`, `File`, `Document` and `Skill` is defined i
 | Copy of the current graph | `GET /api/graph/snapshot` | [api/graph.md](api/graph.md#copy-of-the-current-graph) |
 | Graph mutation: a batch of changes | `POST /api/mutate` | [api/mutate.md](api/mutate.md) |
 | Skills: search, read, create or replace, remove | `/api/skill` | [api/skills.md](api/skills.md) |
+| Structure of files: upload, view, search, describe | `/api/structure` | [api/structure.md](api/structure.md) |
 | Tasks: create, edit, change the status, snapshot | `/api/task` | [api/tasks.md](api/tasks.md) |
 | Evaluations: start, report, approve or reject | `/api/task/{id}/evaluation`, `/api/evaluation` | [api/evaluations.md](api/evaluations.md) |
 
@@ -43,38 +44,41 @@ One program, `whogilty`, with separate modules. It listens on one address and ro
 | Path              | Module       | Crate or folder |
 |-------------------|--------------|-----------------|
 | `/api`, `/health` | Backend      | `backend/`      |
-| `/mcp`            | MCP Gateway  | `mcp-gateway/`  |
+| `/mcp`            | MCP server   | `mcp-gateway/`  |
 | `/`               | Graph UI     | `ui/`           |
 
 ```
                            whogilty, one process on APP_HOST (127.0.0.1:2033)
-[AI Agent] --HTTP/MCP-->  /mcp --> [MCP server] --> [Project files], [Project database: structure of files]
+[AI Agent] --HTTP/MCP-->  /mcp --> [MCP server]
                                        |
                                        v
-[Browser]  ------------>  /api --> [Backend] --> [Project database (SQLite): everything else]
-           ------------>  /    --> [Graph UI, inside the binary]
+[Browser]  ------------>  /api --> [Backend] --> [Project database (SQLite)]
+[Runner]   ------------>  /api         |
+[Browser]  ------------>  /    --> [Graph UI, inside the binary]
 
-[MCP server], [Backend] --HTTP--> [External models: embeddings, descriptions (optional)]
+[Backend] --HTTP--> [External embedding model]
+[Runner] <-- [Project files]
 ```
 
 One database is one project: the graph, skills, tasks, evaluations and the structure of its files. One instance serves one project, so requests do not name it.
 
 * Application (`app/`) - reads the configuration, creates the modules and their router. It is the only part that knows all modules
-* MCP Gateway - calls the Backend through its routes inside the process. It also parses, stores and searches the structure of project files on its own ([file-structure.md](file-structure.md)); this never goes to the Backend. The same module is also a separate stdio program, `whogilty-mcp`, which runs next to the agent and calls the Backend over HTTP
+* MCP server - calls the Backend through its routes inside the process. It has no state
 * Graph UI - TypeScript, built by the build of the application and kept inside the binary
 * Models - external, behind an OpenAI-compatible API. None is built in
-* Evaluation Runner - a separate program on the host next to the source, takes queued evaluations from the Backend and repeats their tasks in git worktrees, see [evaluation-runner.md](evaluation-runner.md). The Backend never starts anything
+* Runner (`evaluator/`) - a separate program on the host next to the source, the only one that knows the project files. It sends their structure to the Backend ([file-structure.md](file-structure.md)), takes queued evaluations from the Backend and repeats their tasks in git worktrees, see [evaluation-runner.md](evaluation-runner.md). The Backend never starts anything
+* Structure (`structure/`) - the parsers of source files and documents, a library of the runner
 * Docker - one image with the binary; config and databases are mounted
 
 The modules and the configuration are described separately:
 
 * [modules/backend.md](modules/backend.md) - requirements of the Backend
-* [modules/mcp-gateway.md](modules/mcp-gateway.md) - requirements of the MCP Gateway, its tools and the variables of the stdio program
+* [modules/mcp-gateway.md](modules/mcp-gateway.md) - requirements of the MCP server and its tools
 * [modules/graph-ui.md](modules/graph-ui.md) - requirements of the Graph UI, its pages and the setting of its dev server
 * [configuration.md](configuration.md) - the configuration file of the application, privacy, change of the embedding model
 
 Guides:
 
-* [connecting-agents.md](connecting-agents.md) - connecting an AI agent over HTTP or stdio, instructions for the agent
+* [connecting-agents.md](connecting-agents.md) - connecting an AI agent over HTTP, instructions for the agent
 * [deployment.md](deployment.md) - running with Docker, data and backups, upgrading from older versions
 * [development.md](development.md) - tests and releases

@@ -5,7 +5,6 @@
 
 mod common;
 
-use std::path::PathBuf;
 
 use common::World;
 use serde_json::{json, Value};
@@ -178,7 +177,7 @@ async fn claude_gets_equal_runs_with_and_without_whogilty() {
     }
     assert!(!a.contains("whogilty\n") && b.contains("mcp__whogilty\n"));
     assert_eq!(serde_json::from_str::<Value>(&seen(&world, "default/mcp.json")).unwrap(), json!({"mcpServers": {}}));
-    assert!(seen(&world, "whogilty/mcp.json").contains("API_URL"));
+    assert!(seen(&world, "whogilty/mcp.json").contains("/mcp\""));
     for arm in ["default", "whogilty"] {
         assert_eq!(seen(&world, &format!("{arm}/prompt")), "Fix the code\n\nIt is broken.\n");
         let env = seen(&world, &format!("{arm}/env"));
@@ -208,9 +207,8 @@ async fn opencode_gets_its_own_config() {
     let (a, b) = (config("default"), config("whogilty"));
     assert_eq!(a["mcp"]["servers"], json!({}));
     let server = &b["mcp"]["servers"]["whogilty"];
-    assert_eq!((&server["type"], &server["codemode"]), (&json!("local"), &json!(false)));
-    assert!(server["command"][0].as_str().unwrap().ends_with("/docker"));
-    assert!(server["environment"]["API_URL"].is_string());
+    assert_eq!((&server["type"], &server["codemode"]), (&json!("remote"), &json!(false)));
+    assert_eq!(server["url"], json!(format!("{}/mcp", world.url)));
     let (a, b) = (a["permissions"].as_array().unwrap(), b["permissions"].as_array().unwrap());
     assert_eq!(a[0], json!({"action": "*", "resource": "*", "effect": "ask"}), "refused without a user");
     assert_eq!(a.last().unwrap(), &json!({"action": "shell", "resource": "cargo *", "effect": "allow"}));
@@ -396,17 +394,15 @@ async fn an_agent_without_an_end_is_an_error_of_the_run() {
     assert_eq!(runs[1]["metrics"]["end"], "finished");
 }
 
-/// The installed Claude with a small model and the real gateway; costs a few cents:
-/// `WHOGILTY_TEST_GATEWAY=<whogilty-mcp binary> cargo test -p whogilty-runner --test agents -- --ignored`
+/// The installed Claude with a small model; costs a few cents:
+/// `cargo test -p whogilty-runner --test agents -- --ignored`
 #[tokio::test]
-#[ignore = "needs a signed-in Claude and the gateway"]
+#[ignore = "needs a signed-in Claude"]
 async fn the_real_claude_works_in_both_arms() {
-    let gateway = PathBuf::from(std::env::var("WHOGILTY_TEST_GATEWAY").expect("WHOGILTY_TEST_GATEWAY"));
     let world = World::new().await;
     let more = "    model: haiku\n    limits: {maxIterations: 1, timeoutMinutes: 5, maxBudgetUsd: 0.5}\n";
     let mut runner = world.runner("exit 1", more);
     runner.agent = Agent::Installed(Programs::default());
-    runner.config.gateway = gateway;
     let text = "If you have the tool contextualize of whogilty, call it once with the query 'code'. Then write the code \
                 word of your project instructions into code.txt.";
     for (name, word) in [("default", "BANANA"), ("whogilty", "CHERRY")] {

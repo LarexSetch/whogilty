@@ -1,6 +1,6 @@
 # Runs when a GitHub release is published (its tag, e.g. v0.2.0, is the version).
 # In parallel:
-#   * mcp-gateway binaries for Linux amd64 (Debian/Ubuntu) and macOS arm64, attached to the release
+#   * whogilty-runner binaries for Linux amd64 (Debian/Ubuntu) and macOS arm64, attached to the release
 #   * image of the application for linux/amd64: ghcr.io/<owner>/whogilty
 name: release
 
@@ -20,9 +20,9 @@ env:
   IMAGE: whogilty
 
 jobs:
-  # ---------------------------------------------------------------- MCP gateway
-  mcp:
-    name: mcp ${{ matrix.name }}
+  # ---------------------------------------------------------------- runner
+  runner:
+    name: runner ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write # upload release assets
@@ -46,13 +46,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: mcp-${{ matrix.target }}
+          key: runner-${{ matrix.target }}
 
       - name: Build
         # macos-latest moves to newer macOS over time; pin the oldest macOS the binary supports.
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: cargo build --release --locked -p whogilty-mcp --target ${{ matrix.target }}
+        run: cargo build --release --locked -p whogilty-runner --target ${{ matrix.target }}
 
       - name: Package
         id: package
@@ -60,10 +60,10 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          name="whogilty-mcp-${TAG}-${{ matrix.name }}"
+          name="whogilty-runner-${TAG}-${{ matrix.name }}"
           mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/whogilty-mcp" "dist/$name/"
-          cp LICENSE.md LICENSE-AGPL.md LICENSE-COMMERCIAL.md mcp.example.json "dist/$name/"
+          cp "target/${{ matrix.target }}/release/whogilty-runner" "dist/$name/"
+          cp LICENSE.md LICENSE-AGPL.md LICENSE-COMMERCIAL.md runner.example.yaml "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
           echo "files=dist/$name.tar.gz dist/$name.tar.gz.sha256" >> "$GITHUB_OUTPUT"

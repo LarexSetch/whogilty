@@ -8,7 +8,7 @@ VERSION  ?= latest
 COMPOSE       = WHOGILTY_REGISTRY=$(REGISTRY) WHOGILTY_VERSION=$(VERSION) docker compose
 COMPOSE_LOCAL = WHOGILTY_REGISTRY=whogilty WHOGILTY_VERSION=local docker compose
 
-.PHONY: help up pull up-local build down logs ps app mcp
+.PHONY: help up pull up-local build down logs ps app runner
 
 help:
 	@echo "make up [VERSION=x.y.z]  pull the image from $(REGISTRY) and start"
@@ -17,7 +17,7 @@ help:
 	@echo "make build               only build the image locally"
 	@echo "make down | logs | ps    stop, follow logs, list containers"
 	@echo "make app                 build the application without Docker (target/release/whogilty)"
-	@echo "make mcp                 build the stdio MCP gateway (target/release/whogilty-mcp)"
+	@echo "make runner              build the runner: index and evaluations (target/release/whogilty-runner)"
 
 up: pull
 	$(COMPOSE) up -d --no-build --remove-orphans
@@ -43,5 +43,5 @@ ps:
 app:
 	cargo build --release -p whogilty
 
-mcp:
-	cargo build --release -p whogilty-mcp
+runner:
+	cargo build --release -p whogilty-runner

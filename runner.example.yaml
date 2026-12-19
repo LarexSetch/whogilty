@@ -2,7 +2,6 @@
 # Relative paths start at the folder of this file.
 workDir: /home/me/.whogilty-runs      # outside of every repository
 backendImage: ghcr.io/larexsetch/whogilty:latest
-gateway: /path/to/whogilty-mcp
 # Same as `models` in the config of whogilty. The isolated backends run in containers, where a model server on this
 # computer is http://host.docker.internal:<port> and not localhost.
 models:

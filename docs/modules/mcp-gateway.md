@@ -1,33 +1,14 @@
-# MCP Gateway
+# MCP Server
 
 Part of the [specification](../specs.md).
 
-## MCP Gateway Requirements
+## Requirements
 
-* Thin adapter implementing interaction with the Backend API, written in Rust. For the responsibility graph it is stateless
-* Its only state is the structure of project files, kept in the tables `structure_*` of the project database, or by the stdio program in an SQLite database of its own, see [file-structure.md](../file-structure.md#database). A failure of this part never affects the other tools
+* Thin adapter implementing interaction with the Backend API, written in Rust. It is stateless and never opens a file of the project
 * Streamable HTTP at `/mcp`: every POST is one JSON-RPC message with a plain JSON answer, 202 for a notification. No sessions and no stream, so GET and DELETE are 405. 403 for an `Origin` of another host, 400 for an unknown `MCP-Protocol-Version`
-* Also stdio, as the program `whogilty-mcp` on the side of the agent; it logs strictly to stderr
 * Returns backend answers as compact JSON (no indentation) to save agent tokens
 
-## Configuration of the Stdio Program
-
-The application takes these values from its configuration file. Checked before launch to verify whether values are set.
-
-```
-API_URL=
-REQUEST_TIMEOUT=
-```
-
-Optional:
-
-```
-TASK_TOOLS=on|off   # default on; any other value is an error at launch
-```
-
-With `off` the four task tools are neither listed nor callable, and the instructions do not mention them.
-
-The structure part has its own variables, of which only `PROJECT_ROOT` is required. A problem with them disables only its tools. `PROJECT_ROOT` is also where `set_task_status` reads the start commit. They are listed in [file-structure.md](../file-structure.md#configuration).
+With `taskTools: false` in the [configuration](../configuration.md) the four task tools are neither listed nor callable, and the instructions do not mention them.
 
 ## Exported Tools
 
@@ -41,15 +22,14 @@ The structure part has its own variables, of which only `PROJECT_ROOT` is requir
 * list_tasks (`GET /api/task`) - list the tasks, newest first; input {status?}
 * get_task (`GET /api/task/{id}`) - get a task with its description; input {id}
 * create_task (`POST /api/task`) - create a task; input {title,description}
-* set_task_status (`POST /api/task/{id}/status`) - move a task to the next status; input {id,status}. Call it with `progress` before the first change and with `done` after the last one. See [Start Commit](#start-commit)
-* file_structure (no Backend call) - see what is inside known files and documents, with line numbers, and zoom deeper; with a query, search inside them. Call before reading a whole file
-* search_structure (no Backend call) - find a place in the source code and documents of the project by meaning. Call when the file is not known. Needs an embedding model
+* set_task_status (`POST /api/task/{id}/status`) - move a task to the next status; input {id,status,commit?}. Call it with `progress` before the first change and with `done` after the last one. See [Start Commit](#start-commit)
+* file_structure (`GET /api/structure`) - see what is inside known files and documents, with line numbers, and zoom deeper; input {paths?,nodes?,depth?}. Call before reading a whole file
+* search_structure (`GET /api/structure/search`) - find a place in the source code and documents of the project by meaning; input {query,types?,path?,limit?}. Call when the file is not known
+* list_undescribed (`GET /api/structure/undescribed`) - list parts of files that no agent has described, or that changed since; input {path?,limit?}
+* describe_structure (`POST /api/structure/descriptions`) - save descriptions of such parts; input {items:[{id,text_hash,summary}]}
 
-The last two are defined in [file-structure.md](../file-structure.md#tools). Tasks are edited and deleted only in the UI.
+The last four are explained in [file-structure.md](../file-structure.md). Tasks are edited and deleted only in the UI.
 
 ### Start Commit
 
-With `status: "progress"` the gateway runs `git rev-parse HEAD` in the project root (`projectRoot` or `PROJECT_ROOT`), directly and not through a shell, and sends the result as `commit`. The task starts in any case, and the answer says what is missing:
-
-* Without a usable project root, git, a repository or a commit, no commit is sent, and it must be set in the UI
-* With uncommitted changes, including untracked files, the commit is sent, but an evaluation will not see these changes
+With `status: "progress"` the agent sends the full hash from `git rev-parse HEAD` as `commit`: the server does not know the repository. Without it the task starts too, and the answer says that the commit must be set in the UI before the task can be evaluated. An evaluation does not see changes that were not committed.

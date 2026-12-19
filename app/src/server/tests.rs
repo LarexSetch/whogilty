@@ -1,4 +1,4 @@
-//! The whole application without a port: routing, and MCP calls that reach the backend and the files.
+//! The whole application without a port: routing, and MCP calls that reach the backend.
 
 use std::path::{Path, PathBuf};
 
@@ -34,21 +34,14 @@ impl Drop for App {
 }
 
 fn app(name: &str) -> App {
-    app_with(name, ", projectRoot: files")
-}
-
-/// `more` are settings of the project.
-fn app_with(name: &str, more: &str) -> App {
     let folder = std::env::temp_dir().join(format!("whogilty-app-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(folder.join("files")).unwrap();
-    std::fs::write(folder.join("files/pay.rs"), "pub fn pay_invoice() {}\n").unwrap();
-    let text = format!(
-        "
-models: [{{kind: embedding, host: 'http://127.0.0.1:1', name: e5}}]
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = "
+models: [{kind: embedding, host: 'http://127.0.0.1:1', name: e5}]
 config:
-  - {{database: a.sqlite, projectName: a{more}}}
+  - {database: a.sqlite, projectName: a}
 "
-    );
+    .to_owned();
     let file = folder.join("config.yaml");
     std::fs::write(&file, text).unwrap();
     let config = Config::load(Path::new(&file), None).unwrap();
@@ -120,7 +113,7 @@ async fn mcp_follows_the_http_transport() {
 }
 
 #[tokio::test]
-async fn mcp_tools_reach_the_backend_and_the_files() {
+async fn mcp_tools_reach_the_backend() {
     let app = app("tools");
     let ops = json!({"ops": [{"opid": "1", "op": "replace_file", "id": "pay & ü.rs", "responsibility": "pays invoices", "bound": "none"}]});
     let (answer, failed) = app.tool("mutate_graph", ops).await;
@@ -133,31 +126,55 @@ async fn mcp_tools_reach_the_backend_and_the_files() {
     assert!(app.tool("search_skills", json!({"query": "test skill"})).await.0.contains("a-test-skill"));
     assert!(!app.tool("remove_skill", json!({"id": "a-test-skill"})).await.1);
 
-    let (answer, failed) = app.tool("file_structure", json!({"paths": ["pay.rs"]})).await;
-    assert!(!failed && answer.contains("pay_invoice"), "{answer}");
+    assert!(!app.folder.join(".whogilty").exists() && app.folder.join("a.sqlite").is_file());
+}
 
-    // The structure is in the project database, and a copy of the graph leaves it out.
-    assert!(app.folder.join("a.sqlite").is_file() && !app.folder.join("files/.whogilty").exists());
-    let count = |file: &str| {
-        let conn = rusqlite::Connection::open(app.folder.join(file)).unwrap();
-        let tables = "SELECT count(*) FROM sqlite_master WHERE name LIKE 'structure%'";
-        conn.query_row(tables, [], |r| r.get::<_, i64>(0)).unwrap()
-    };
-    assert!(count("a.sqlite") > 0);
-    let request = Request::get("/api/graph/snapshot").body(Body::empty()).unwrap();
-    let response = app.router.clone().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), 200);
-    let copy = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert!(!copy.windows(11).any(|w| w == b"pay_invoice"));
-    std::fs::write(app.folder.join("copy.sqlite"), copy).unwrap();
-    assert_eq!(count("copy.sqlite"), 0);
+/// The runner sends the structure; there are no files on the server.
+#[tokio::test]
+async fn the_structure_needs_no_files() {
+    let app = app("structure");
+    let hash = "a".repeat(64);
+    let node = json!({"type": "file", "kind": "func", "name": "pay_invoice", "lines": [3, 9],
+                      "signature": "fn pay_invoice()", "text_hash": hash});
+    let files = json!({"items": [{"path": "src/pay.rs", "hash": hash, "nodes": [node]}]});
+    let json_body = [("content-type", "application/json")];
+    assert_eq!(app.send("PUT", "/api/structure/files", &json_body, files.to_string()).await.0, 204);
+
+    let (answer, failed) = app.tool("list_undescribed", json!({})).await;
+    assert!(!failed, "{answer}");
+    let open: Value = serde_json::from_str(&answer).unwrap();
+    let item = json!({"id": open["items"][0]["id"], "text_hash": open["items"][0]["text_hash"], "summary": "Sends money."});
+    let (answer, failed) = app.tool("describe_structure", json!({"items": [item]})).await;
+    assert!(!failed && answer.contains("\"saved\":1"), "{answer}");
+    let (answer, failed) = app.tool("file_structure", json!({"paths": ["src/pay.rs", "src/gone.rs"], "depth": 2})).await;
+    assert!(!failed && answer.contains("Sends money.") && answer.contains("[3,9]"), "{answer}");
+    assert!(answer.contains("\"missing\":[\"src/gone.rs\"]"), "{answer}");
+    let search = json!({"query": "sends money", "types": ["file"], "path": "src", "limit": 3});
+    let (answer, failed) = app.tool("search_structure", search).await;
+    assert!(!failed && answer.contains("items"), "{answer}");
+    for (tool, arguments) in [
+        ("file_structure", json!({})),
+        ("file_structure", json!({"paths": ["../a.rs"]})),
+        ("search_structure", json!({"query": "x", "types": ["code"]})),
+        ("describe_structure", json!({"items": []})),
+    ] {
+        assert!(app.tool(tool, arguments.clone()).await.1, "{tool} {arguments}");
+    }
 }
 
 #[tokio::test]
-async fn without_a_root_only_the_structure_is_missing() {
-    let app = app_with("no-root", "");
-    let (answer, failed) = app.tool("file_structure", json!({"paths": ["pay.rs"]})).await;
-    assert!(failed && answer.contains("projectRoot of 'a'"), "{answer}");
-    let (answer, failed) = app.tool("list_tasks", json!({})).await;
-    assert!(!failed, "{answer}");
+async fn an_agent_sends_the_start_commit() {
+    let app = app("commit");
+    let (answer, _) = app.tool("create_task", json!({"title": "t", "description": "d"})).await;
+    let id = serde_json::from_str::<Value>(&answer).unwrap()["id"].as_str().unwrap().to_owned();
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let step = async |status: &str, commit: Option<&str>| {
+        app.tool("set_task_status", json!({"id": id, "status": status, "commit": commit})).await
+    };
+    assert!(step("todo", Some(commit)).await.1, "only with progress");
+    assert!(!step("todo", None).await.1);
+    assert!(step("progress", Some("HEAD")).await.1, "only a full hash");
+    let (answer, failed) = step("progress", Some(commit)).await;
+    assert!(!failed && answer.contains(commit), "{answer}");
+    assert!(app.tool("get_task", json!({"id": id})).await.0.contains(commit));
 }

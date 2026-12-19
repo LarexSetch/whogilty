@@ -20,6 +20,8 @@ whogilty-runner --check   checks the config, git, Docker, the agents and the pro
 whogilty-runner replay <project> <ops.json>   checks a graph change against finished evaluations, without an agent
 
 --fake-agent <program>    runs this program instead of the agent
+
+whogilty-runner index [<folder>] [--url <url>] [--all]   sends the structure of the project files, needs no config
 ```
 
 If the agent of a configured project cannot be started, the runner claims nothing, so no evaluation is wasted.
@@ -31,7 +33,6 @@ If the agent of a configured project cannot be started, the runner claims nothin
 ```yaml
 workDir: string            # outside of every repository
 backendImage: string       # default ghcr.io/larexsetch/whogilty:latest
-gateway: string            # the whogilty-mcp binary
 models: [object]          # as in the config of whogilty; an entry of the kind embedding is required
 pollSeconds: int           # default 10
 projects:
@@ -145,7 +146,7 @@ After both runs the evaluation is `classifying`. Every call gets a class, every 
 | Class | Default tools | whogilty tools |
 |-------|---------------|----------------|
 | `retrieval` | Read, Grep, Glob, WebFetch, WebSearch, shell commands that only read | contextualize, expand_file, search_skills, explain_skill, file_structure, search_structure |
-| `action` | Edit, Write, all other shell commands | mutate_graph, create_skill, remove_skill |
+| `action` | Edit, Write, all other shell commands | mutate_graph, create_skill, remove_skill, list_undescribed, describe_structure |
 | `unknown` | everything else | everything else |
 
 Names are compared without case, so the tools of OpenCode have the same rows. A shell command is `retrieval` only if every part of it is known to write nothing and at least one part reads: `cat`, `head`, `tail`, `nl`, `wc`, `grep`, `egrep`, `fgrep`, `rg`, `ls`, `find`, `sed -n` that only prints, and `git log/show/diff/grep/blame`. `cd`, `echo`, `printf`, `pwd`, `true`, `cut`, `tr` and `sort` may stand next to them. Options that write or start programs, output into a file, variables, substitutions, here-documents and subshells make it an `action`.
@@ -157,7 +158,7 @@ Names are compared without case, so the tools of OpenCode have the same rows. A 
 | contextualize | every unit in `items`, and every entry of the root lists `files`, `docs` and `skills` |
 | expand_file | every entry of `files` |
 | search_skills, explain_skill | every skill |
-| file_structure, search_structure | every returned node; with a query only the matches |
+| file_structure, search_structure | every returned node |
 | Read | the file |
 | Grep, Glob, shell | every different file of the repository that is recognized; otherwise the whole output is one item |
 | WebSearch, WebFetch | every address / the page |
@@ -292,7 +293,7 @@ The runner never changes the real graph. It sends an accepted proposal with its 
 
 ## Isolated Graph
 
-Every run B, and every request to the Optimizer, starts from the snapshot of the task, in a container of `backendImage` with its own folder and a random port on `127.0.0.1`. It runs with the user id of the runner. The gateway gets the address, `PROJECT_ROOT` = the worktree, `TASK_TOOLS=off` and a structure database outside of the worktree. It has no description or embedding model, so `search_structure` is not available in a run.
+Every run B, and every request to the Optimizer, starts from the snapshot of the task, in a container of `backendImage` with its own folder and a random port on `127.0.0.1`. It runs with the user id of the runner. The agent connects to `/mcp` of this container, with `taskTools: false`. The structure of files is the one from the start of the task too, so its lines get old where run B changes files; tasks started before the server stored it have none.
 
 The container uses the external models of `models`. They must be the same as in the real Backend, or the vectors of the snapshot do not match. `localhost` is the container itself there: a model server on the host is `http://host.docker.internal:<port>`.
 

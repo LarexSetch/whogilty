@@ -24,7 +24,9 @@ tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "io-util
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
+whogilty-structure = { path = "../structure" }
 
 [dev-dependencies]
 axum = "0.8"
 whogilty-backend = { path = "../backend" }
+whogilty-mcp = { path = "../mcp-gateway" }

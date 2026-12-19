@@ -8,8 +8,6 @@ services:
     build: .
     volumes:
       - ./data:/data
-      # For file_structure, search_structure and start commits: mount each project and set its projectRoot.
-      # - /path/to/project-a:/projects/project-a
     environment:
       CONFIG_PATH: /data/config.yaml
       # All interfaces of the container. The ports below decide who can reach it.

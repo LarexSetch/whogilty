@@ -57,7 +57,7 @@ const fn tool(
 
 pub const PATH_INPUTS: &[&str] = &["file_path", "filePath", "path"];
 
-const TOOLS: [Tool; 18] = {
+const TOOLS: [Tool; 20] = {
     use Class::{Action, Retrieval};
     use Content::*;
     use Source::{Default, Whogilty};
@@ -77,6 +77,8 @@ const TOOLS: [Tool; 18] = {
         tool(Whogilty, "explain_skill", Retrieval, Skill, &["id"]),
         tool(Whogilty, "file_structure", Retrieval, Structure, &["query", "paths", "nodes"]),
         tool(Whogilty, "search_structure", Retrieval, NodeList, &["query", "path"]),
+        tool(Whogilty, "list_undescribed", Action, Nothing, &["path"]),
+        tool(Whogilty, "describe_structure", Action, Nothing, &[]),
         tool(Whogilty, "mutate_graph", Action, Nothing, &[]),
         tool(Whogilty, "create_skill", Action, Nothing, &["id"]),
         tool(Whogilty, "remove_skill", Action, Nothing, &["id"]),

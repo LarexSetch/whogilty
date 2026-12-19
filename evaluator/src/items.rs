@@ -86,7 +86,7 @@ pub fn items(call: &Call, content: Content, files: &Files<'_>) -> Option<Vec<Ite
     })
 }
 
-/// Items of an answer of whogilty, which is the same from the gateway and from the backend.
+/// Items of an answer of whogilty, which is the same from the MCP server and from the backend.
 pub fn of_whogilty(content: Content, answer: &Value) -> Vec<Item> {
     let list = |name: &str| answer[name].as_array().into_iter().flatten();
     let text = |entry: &Value, name: &str| entry[name].as_str().unwrap_or_default().to_owned();

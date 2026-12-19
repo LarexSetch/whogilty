@@ -12,6 +12,7 @@ pub mod folder;
 pub mod git;
 pub mod graph;
 pub mod history;
+pub mod index;
 pub mod items;
 pub mod opencode;
 pub mod optimizer;

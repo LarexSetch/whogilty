@@ -712,7 +712,7 @@ impl Runner {
                     created_units.extend(ids.into_iter().filter(|(opid, _)| is_created(opid)).map(|(opid, id)| (id, opid)));
                 }
                 let file = run.graph.join("mcp.json");
-                graph::write_mcp_config(&file, &self.config.gateway, &url, &run.worktree)?;
+                graph::write_mcp_config(&file, &url)?;
                 Some(file)
             }
         };

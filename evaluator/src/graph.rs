@@ -118,26 +118,16 @@ pub fn write_backend_config(folder: &Path, similarity_threshold: f64, models: &V
     let config = json!({
         "appHost": "0.0.0.0:2033",
         "similarityThreshold": similarity_threshold,
+        // The agent must not see that it works on a task of whogilty.
+        "taskTools": false,
         "models": models,
         "config": [{"database": format!("./{DATABASE}"), "projectName": "evaluation"}],
     });
     Ok(std::fs::write(folder.join("config.yaml"), serde_yaml::to_string(&config)?)?)
 }
 
-/// The MCP config that gives the agent the isolated graph. The task tools are off, and the structure database is
-/// outside of the worktree.
-pub fn write_mcp_config(file: &Path, gateway: &Path, url: &str, worktree: &Path) -> Result<()> {
-    let config = json!({"mcpServers": {"whogilty": {
-        "type": "stdio",
-        "command": gateway,
-        "args": [],
-        "env": {
-            "API_URL": url,
-            "REQUEST_TIMEOUT": "30",
-            "TASK_TOOLS": "off",
-            "PROJECT_ROOT": worktree,
-            "DATABASE": file.with_file_name("structure.sqlite"),
-        },
-    }}});
+/// The MCP config that gives the agent the isolated graph.
+pub fn write_mcp_config(file: &Path, url: &str) -> Result<()> {
+    let config = json!({"mcpServers": {"whogilty": {"type": "http", "url": format!("{url}/mcp")}}});
     Ok(std::fs::write(file, serde_json::to_vec_pretty(&config)?)?)
 }

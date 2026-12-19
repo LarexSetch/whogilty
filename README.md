@@ -58,7 +58,7 @@ computer or in a network you trust.
 claude mcp add --transport http whogilty http://localhost:2033/mcp
 ```
 
-Other clients, the stdio gateway and suggested instructions for the agent: [docs/connecting-agents.md](docs/connecting-agents.md).
+Other clients, the structure of files and suggested instructions for the agent: [docs/connecting-agents.md](docs/connecting-agents.md).
 
 ## Documentation
 

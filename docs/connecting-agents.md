@@ -26,46 +26,35 @@ Most clients accept the same `mcpServers` JSON block. A ready-to-edit copy is in
 }
 ```
 
-## Stdio gateway
+## OpenCode
 
-`whogilty-mcp` offers the same tools over stdio and runs on the agent's computer. Use it when the project files are not on
-the computer of the server, or when a client cannot use HTTP. The evaluation runner needs it too. Releases have binaries
-for `linux-amd64` (Debian 12+, Ubuntu 22.04+) and `macos-arm64` (after a download it may need
-`xattr -d com.apple.quarantine whogilty-mcp`); `make mcp` builds it.
+`opencode.json` in the project. OpenCode 1:
 
-```bash
-claude mcp add whogilty \
-  --env API_URL=http://localhost:2033 \
-  --env REQUEST_TIMEOUT=30 \
-  --env PROJECT_ROOT=/absolute/path/to/your/project \
-  -- /absolute/path/to/whogilty-mcp
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "whogilty": { "type": "remote", "url": "http://localhost:2033/mcp", "enabled": true }
+  }
+}
 ```
 
-It does not read the config file of the server, only its own environment:
+OpenCode 2 has the server under `mcp.servers` (not verified with a real OpenCode 2):
 
-| Variable          | Example                  | Description                              |
-|-------------------|--------------------------|------------------------------------------|
-| `API_URL`         | `http://localhost:2033`  | Base URL of whogilty             |
-| `REQUEST_TIMEOUT` | `30`                     | HTTP request timeout, in seconds         |
+```json
+{ "mcp": { "servers": { "whogilty": { "type": "remote", "url": "http://localhost:2033/mcp", "codemode": false } } } }
+```
 
-One more variable is optional:
+## Structure of files
 
-| Variable     | Default | Description                                                                                  |
-|--------------|---------|----------------------------------------------------------------------------------------------|
-| `TASK_TOOLS` | `on`    | `on` or `off`. With `off` the task tools are neither listed nor callable, and the instructions do not mention them |
+The server does not see the project. Send the structure of its files once, and again after changes:
 
-The tools `file_structure` and `search_structure` have their own variables. Without `PROJECT_ROOT`, or with a wrong
-value, only these two tools return an error; `set_task_status` then starts a task without a start commit.
-`file_structure` works without any model; searching needs an embedding model. Each model is optional and has
-its own server with an OpenAI-compatible API, local (for example Ollama or llama.cpp) or external. Without a
-description model, summaries come from doc comments and signatures. The role prefixes that some embedding models need
-(E5, `nomic-embed-text`) are chosen by the model name, so keep the original name in it. The variables are listed in
-[file-structure.md](file-structure.md#configuration).
+```bash
+make runner                                      # in the repository of whogilty
+/path/to/whogilty/target/release/whogilty-runner index   # in the project
+```
 
-**Privacy:** nothing is sent to a model that is not set. Files ignored by `.gitignore` and hidden files are never
-read. The structure never goes to the Backend.
-
-The gateway creates `.whogilty/` in the project for its database, with a `.gitignore` inside, so it is never committed.
+See [file-structure.md](file-structure.md).
 
 ## Tools
 
@@ -88,4 +77,6 @@ which `CLAUDE.md` imports so Claude Code reads it too.
 ## File structure (whogilty MCP)
 - To look inside a file, call `file_structure` before reading it whole, then read only the `lines` you need.
 - When you do not know the file, call `search_structure` with a short description of what you look for.
+- After changing files, run `whogilty-runner index` in the project root, so the lines are right again.
+- Describe the parts you worked on: `list_undescribed` with their `path`, then `describe_structure`.
 ```

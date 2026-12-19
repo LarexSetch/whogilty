@@ -39,7 +39,6 @@ projects:
     let error = error.to_string();
     for part in [
         "workDir must be outside",
-        "gateway is not set",
         "models must have an entry",
         "pollSeconds",
         "apiUrl",

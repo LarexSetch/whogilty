@@ -1,6 +1,6 @@
 //! HTTP client for the real backend and for the isolated ones of a replay.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
 use std::time::Duration;
@@ -67,6 +67,12 @@ impl Api {
         Ok(Self { client, base: project.api_url.clone() })
     }
 
+    /// For a server without an entry in the config.
+    pub fn at(url: &str) -> Result<Self> {
+        let client = client().build().context("building HTTP client")?;
+        Ok(Self { client, base: url.trim_end_matches('/').to_owned() })
+    }
+
     /// For a temporary backend on this host.
     pub fn isolated(url: String) -> Result<Self> {
         let client = client().no_proxy().build().context("building HTTP client")?;
@@ -131,6 +137,28 @@ impl Api {
             }
         }
         Ok(evaluations)
+    }
+
+    /// Path and content hash of the files whose structure is stored.
+    pub async fn structure_files(&self) -> Result<HashMap<String, String>> {
+        let files = self.get("/api/structure/files").await?;
+        let files = files["items"].as_array().into_iter().flatten();
+        Ok(files.filter_map(|f| Some((f["path"].as_str()?.to_owned(), f["hash"].as_str()?.to_owned()))).collect())
+    }
+
+    pub async fn put_structure(&self, files: &[Value]) -> Result<()> {
+        let body = json!({"items": files});
+        success(self.send(Method::PUT, "/api/structure/files", Some(&body), LONG_TIMEOUT).await?).await.map(drop)
+    }
+
+    pub async fn delete_structure(&self, paths: &[String]) -> Result<()> {
+        let body = json!({"paths": paths});
+        success(self.send(Method::POST, "/api/structure/files/delete", Some(&body), TIMEOUT).await?).await.map(drop)
+    }
+
+    /// The number of parts of files that no agent has described.
+    pub async fn undescribed(&self) -> Result<u64> {
+        Ok(self.get("/api/structure/undescribed?limit=1").await?["total"].as_u64().unwrap_or_default())
     }
 
     async fn get(&self, path: &str) -> Result<Value> {

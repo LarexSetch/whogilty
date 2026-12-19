@@ -1,11 +1,11 @@
 # Similarity Search
 
 The one search algorithm of whogilty: finds the stored texts that are nearest to a search string by meaning. The Backend
-uses it for the responsibility graph ([specs.md](specs.md)), the MCP Gateway for the structure of files and documents
+uses it for the responsibility graph ([specs.md](specs.md)), and for the structure of files and documents
 ([file-structure.md](file-structure.md)). There is no lexical (word by word) search.
 
 What is embedded, and with which model, is defined by each user of the search: [embedding.md](embedding.md) for the
-Backend, "Embedding" in [file-structure.md](file-structure.md) for the Gateway.
+graph, [file-structure.md](file-structure.md#search) for the structure.
 
 ## Input
 
@@ -39,13 +39,12 @@ Brute-force cosine similarity, without a vector database or an SQLite extension:
 |-------------------------------------|---------|--------------------------------------|-----------------------|----------------|-----------------------|
 | Retrieving Context                  | Backend | target type `unit`, `file` or `doc`  | `similarityThreshold` | id             | 15                    |
 | Searching Skills (`query`)          | Backend | target type `skill`                  | `similarityThreshold` | id             | 3                     |
-| `search_structure`                  | Gateway | `types` (default `file`, `doc`) and `path` of the request | none                  | path, position | `limit` of the request |
-| `file_structure` with `query`       | Gateway | nodes inside the requested start     | none                  | path, position | 10                    |
+| `search_structure`                  | Backend | `types` (default `file`, `doc`) and `path` of the request | none                  | path, position | `limit` of the request |
 
 * `similarityThreshold` is a global value of the Backend configuration, default `0.35`.
-* The Gateway has no threshold: a useful value depends on the model, and the model is chosen by the user.
+* `search_structure` has no threshold: a useful value depends on the model, and the model is chosen by the user.
 
 ## Where the Vectors Are
 
 * Backend: all vectors of a project are searched in one in-memory copy of the table, reloaded after every write.
-* Gateway: vectors are read from the table `structure_vectors` for each search and not kept in memory.
+* Structure: vectors are read from the table `source_vectors` for each search and not kept in memory.

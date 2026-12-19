@@ -1,0 +1,19 @@
+[package]
+name = "whogilty-structure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ignore = "0.4.35"
+sha2 = "0.10"
+tracing = "0.1"
+tree-sitter = "0.27.3"
+tree-sitter-md = "0.5.4"
+tree-sitter-php = "0.25.2"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
+
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }

@@ -75,9 +75,9 @@ async fn both_runs_are_equal_isolated_and_reported() {
     assert_eq!(std::fs::read_to_string(folder.join("whogilty-0.backend.log")).unwrap(), "backend log\n");
     assert!(!world.path("seen/default/mcp.json").exists(), "run A knows nothing about whogilty");
     let mcp: Value = serde_json::from_str(&read("seen/whogilty/mcp.json")).unwrap();
-    let env = &mcp["mcpServers"]["whogilty"]["env"];
-    assert_eq!((&env["API_URL"], &env["TASK_TOOLS"]), (&json!(world.url), &json!("off")));
-    assert_eq!(env["PROJECT_ROOT"], json!(folder.join("whogilty-0")));
+    let server = json!({"type": "http", "url": format!("{}/mcp", world.url)});
+    assert_eq!(mcp, json!({"mcpServers": {"whogilty": server}}));
+    assert!(read("backend.yaml").contains("taskTools: false"));
     assert!(read("backend.yaml").contains("host: http://model"), "the isolated backend uses the external model");
     let calls = read("docker.calls");
     assert!(calls.contains(&format!("--label whogilty.evaluation={id} --detach --publish 127.0.0.1::2033")), "{calls}");
@@ -236,9 +236,9 @@ async fn a_real_container_serves_a_copy_of_the_graph() {
     let id = world.queue().await;
     let agent = r#"
 [ $WHOGILTY_ARM = whogilty ] || exit 0
-value() { sed -n "s/.*\"$1\": \"\(.*\)\".*/\1/p" "$WHOGILTY_MCP_CONFIG"; }
+server="$(sed -n 's/.*"url": "\(.*\)\/mcp".*/\1/p' "$WHOGILTY_MCP_CONFIG")"
 mkdir -p "$SEEN"
-curl -sf "$(value API_URL)/api/graph" > "$SEEN/graph"
+curl -sf "$server/api/graph" > "$SEEN/graph"
 "#;
     let mut runner = world.runner(agent, "");
     runner.docker = whogilty_runner::graph::Docker::new("docker");

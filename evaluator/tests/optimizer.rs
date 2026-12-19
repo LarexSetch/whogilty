@@ -40,13 +40,13 @@ echo changed > code.txt
 if [ "$WHOGILTY_ARM" = whogilty ]; then
   n="$(count worker)"
   for arg in "$@"; do case "$arg" in */mcp.json) mcp="$arg";; esac; done
-  value() { sed -n "s/.*\"$1\": \"\([^\"]*\)\".*/\1/p" "$mcp"; }
+  server="$(sed -n 's/.*"url": "\(.*\)\/mcp".*/\1/p' "$mcp")"
   ask() { curl -sS --noproxy '*' "$@"; }
-  answer="$(ask "$(value API_URL)/api/contextualize?query=money")"
+  answer="$(ask "$server/api/contextualize?query=money")"
   printf '%s' "$answer" > "$SEEN/answer-$n"
   ask -H 'Content-Type: application/json' -d '{"ops":[
     {"opid":"f","op":"replace_file","id":"leak.txt","responsibility":"money","bound":""},
-    {"opid":"l","op":"link_file_to_unit","unitId":"UNIT","fileId":"leak.txt"}]}' "$(value API_URL)/api/mutate" > "$SEEN/mutated-$n"
+    {"opid":"l","op":"link_file_to_unit","unitId":"UNIT","fileId":"leak.txt"}]}' "$server/api/mutate" > "$SEEN/mutated-$n"
   echo '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"a","content":[{"type":"tool_use","id":"t","name":"mcp__whogilty__contextualize","input":{"query":"money"}}]}}'
   printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"%s"}]}}\n' "$(quoted "$answer")"
 fi

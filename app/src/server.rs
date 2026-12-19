@@ -10,13 +10,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Json, Router};
 use serde_json::json;
-use tracing::warn;
 use whogilty_backend::api::{self, AppState};
 use whogilty_backend::embed::Embedder;
 use whogilty_mcp::backend::Backend;
-use whogilty_mcp::git::Repository;
 use whogilty_mcp::http::{self, Access};
-use whogilty_mcp::structure::Structure;
 
 use crate::config::Config;
 use crate::ui;
@@ -24,15 +21,7 @@ use crate::ui;
 /// Opens the database of the project.
 pub fn router(config: Config, embedder: Arc<dyn Embedder>) -> Result<Router> {
     let backend = api::router(AppState::open(&config.backend, embedder)?);
-    let root = config.structure.as_ref().map(|s| s.root.clone()).map_err(String::clone);
-    if let Err(problem) = &root {
-        warn!("file_structure, search_structure and start commits are not available: {problem}");
-    }
-    let access = Access {
-        backend: Backend::local(backend.clone()),
-        structure: Structure::new(config.structure),
-        tasks: config.task_tools.then(|| Arc::new(Repository::new(root))),
-    };
+    let access = Access { backend: Backend::new(backend.clone()), task_tools: config.task_tools };
     let unknown = || async { (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown endpoint" }))) };
     Ok(backend.route("/api/{*path}", any(unknown))
         .merge(http::router(access))

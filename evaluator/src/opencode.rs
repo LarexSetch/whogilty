@@ -58,12 +58,10 @@ fn config(order: &Order<'_>) -> Result<Value> {
     if let Some(file) = order.mcp_config {
         permissions.push(rule(&format!("{PREFIX}*"), "*", "allow"));
         let config: Value = serde_json::from_slice(&std::fs::read(file)?)?;
-        let server = &config["mcpServers"][SERVER];
-        let program = server["command"].as_str().context("the MCP config has no command")?;
+        let url = config["mcpServers"][SERVER]["url"].as_str().context("the MCP config has no url")?;
         servers[SERVER] = json!({
-            "type": "local",
-            "command": [program],
-            "environment": server["env"],
+            "type": "remote",
+            "url": url,
             // Otherwise all calls would be hidden in the tool `execute`.
             "codemode": false,
         });

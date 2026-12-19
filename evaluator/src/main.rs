@@ -8,9 +8,11 @@ use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 use whogilty_runner::agent::{Agent, Programs};
+use whogilty_runner::api::Api;
 use whogilty_runner::check::check;
 use whogilty_runner::config::Config;
 use whogilty_runner::graph::Docker;
+use whogilty_runner::index::index;
 use whogilty_runner::process::Stop;
 use whogilty_runner::replay::replay;
 use whogilty_runner::runner::{Outcome, Runner};
@@ -18,6 +20,7 @@ use whogilty_runner::runner::{Outcome, Runner};
 const USAGE: &str = "\
 whogilty-runner [--once | --check] [--fake-agent <program>]
 whogilty-runner replay <project> <ops.json>
+whogilty-runner index [<folder>] [--url <url>] [--all]
 
 Takes queued evaluations from the backend and repeats their tasks with and without whogilty.
 
@@ -26,6 +29,10 @@ Takes queued evaluations from the backend and repeats their tasks with and witho
 --fake-agent <program>  run this program instead of the agent: prompt as stdin, transcript from stdout
 replay                  repeat the queries of earlier evaluations on a copy of the graph with these mutate ops;
                         fails if a result that was used is lost
+index                   send the structure of the changed files of a repository to whogilty; needs no config.
+                        Names, signatures and comments are sent, never the content of files.
+                        <folder> is the root of the repository (default .), <url> the address of whogilty
+                        (default http://localhost:2033), --all also sends files that have not changed
 
 Environment:
   RUNNER_CONFIG    config file (default ./runner.yaml)
@@ -48,6 +55,9 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<bool> {
+    if std::env::args().nth(1).as_deref() == Some("index") {
+        return run_index(std::env::args().skip(2)).await;
+    }
     let (mut once, mut only_check, mut agent) = (false, false, Agent::Installed(Programs::default()));
     let mut replayed = None;
     let mut args = std::env::args().skip(1);
@@ -103,6 +113,24 @@ async fn run() -> Result<bool> {
         info!("nothing is queued");
     }
     Ok(outcome != Outcome::Failed)
+}
+
+async fn run_index(mut args: impl Iterator<Item = String>) -> Result<bool> {
+    let (mut folder, mut url, mut all) = (None, "http://localhost:2033".to_owned(), false);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--url" => url = args.next().context("--url needs an address")?,
+            "--all" => all = true,
+            _ if folder.is_none() && !arg.starts_with('-') => folder = Some(PathBuf::from(arg)),
+            unknown => bail!("unknown argument '{unknown}'\n\n{USAGE}"),
+        }
+    }
+    let report = index(&Api::at(&url)?, &folder.unwrap_or_else(|| PathBuf::from(".")), all).await?;
+    println!(
+        "{} files sent, {} unchanged, {} removed; {} parts have no description",
+        report.sent, report.unchanged, report.removed, report.undescribed
+    );
+    Ok(true)
 }
 
 /// Whether the change is not refused.

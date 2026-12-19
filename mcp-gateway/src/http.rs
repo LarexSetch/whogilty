@@ -10,16 +10,12 @@ use axum::routing::post;
 use axum::{Json, Router};
 
 use crate::backend::Backend;
-use crate::git::Repository;
 use crate::rpc;
-use crate::structure::Structure;
 
 /// What the agents work with.
 pub struct Access {
     pub backend: Backend,
-    pub structure: Structure,
-    /// `None`: there are no task tools.
-    pub tasks: Option<Arc<Repository>>,
+    pub task_tools: bool,
 }
 
 pub fn router(access: Access) -> Router {
@@ -32,7 +28,7 @@ async fn message(State(access): State<Arc<Access>>, headers: HeaderMap, body: St
             return (StatusCode::BAD_REQUEST, "unsupported MCP-Protocol-Version").into_response();
         }
     }
-    match rpc::handle(&access.backend, &access.structure, access.tasks.as_deref(), &body).await {
+    match rpc::handle(&access.backend, access.task_tools, &body).await {
         None => StatusCode::ACCEPTED.into_response(),
         // Without an id the message could not be read.
         Some(answer) if answer["id"].is_null() => (StatusCode::BAD_REQUEST, Json(answer)).into_response(),

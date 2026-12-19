@@ -184,7 +184,7 @@ impl Query {
         query.request().is_some().then_some(query)
     }
 
-    /// The request the gateway makes for this call.
+    /// The request the MCP server makes for this call.
     fn request(&self) -> Option<Request<'_>> {
         // A long query was saved without its end.
         let (text, is_cut) = self.text.strip_suffix('…').map_or((self.text.as_str(), false), |text| (text, true));

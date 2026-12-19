@@ -1,11 +1,9 @@
-//! The exported tools and their mapping to backend endpoints and to the structure part.
+//! The exported tools and their mapping to backend endpoints.
 
 use serde_json::{json, Value};
 
 use crate::backend::{Backend, Reply};
-use crate::git::Repository;
 use crate::rpc::INVALID_PARAMS;
-use crate::structure::Structure;
 
 const OP_NAMES: &[&str] = &[
     "create_unit",
@@ -59,6 +57,7 @@ const TASK_STATUSES: &[&str] = &["create", "todo", "progress", "done"];
 
 pub fn definitions(task_tools: bool) -> Vec<Value> {
     let mut tools = base_definitions();
+    tools.extend(structure_definitions());
     if task_tools {
         tools.extend(task_definitions());
     }
@@ -198,7 +197,15 @@ is no longer used anywhere in the project.",
                 "required": ["id"]
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true }
-        },
+        }
+    ]) else {
+        unreachable!("the literal above is an array")
+    };
+    tools
+}
+
+fn structure_definitions() -> Vec<Value> {
+    let Value::Array(tools) = json!([
         {
             "name": "file_structure",
             "title": "Look inside files",
@@ -206,9 +213,9 @@ is no longer used anywhere in the project.",
 properties, constants) and Markdown documents (headers, blocks) without reading them, and zoom deeper step by step. \
 Start with `paths`, then pass node ids in `nodes`. `lines` is the first and last line of a node: read only those lines \
 of the file if you need the source. `more` is the number of direct children that were not returned; call again with \
-that node id to see them. `missing` lists unknown paths and node ids, `skipped` files without a structure. A file with \
-source and test code has one entry for each `type`. With `query`, the best matches inside the start are returned in \
-their place, marked with `match`. `indexing` is present while descriptions or vectors are still being made.",
+that node id to see them. `missing` lists unknown node ids and files that are not indexed: `whogilty-runner index` in \
+the project sends them. `hash` (SHA-256 of the content) and `commit` tell which version of the file was indexed; a file \
+changed since then has other lines. A file with source and test code has one entry for each `type`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -222,8 +229,7 @@ their place, marked with `match`. `indexing` is present while descriptions or ve
                         "items": { "type": "string" },
                         "description": "Node ids of earlier answers: start at these nodes."
                     },
-                    "depth": { "type": "integer", "minimum": 1, "description": "Levels to return below the start, default 1." },
-                    "query": { "type": "string", "description": "Search by meaning inside the start instead of listing it; `depth` is ignored." }
+                    "depth": { "type": "integer", "minimum": 1, "description": "Levels to return below the start, default 1." }
                 }
             },
             "annotations": { "readOnlyHint": true }
@@ -252,6 +258,48 @@ missing in `items`, so call again later if nothing fits.",
                 "required": ["query"]
             },
             "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "list_undescribed",
+            "title": "List parts without a description",
+            "description": "List parts of source files and documents that no agent has described, or that changed since. \
+`total` is their number. Describe those you understand with describe_structure: good descriptions make search_structure \
+find them.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Only this file or folder, relative to the project root." },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of parts, default 50." }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "describe_structure",
+            "title": "Describe parts of files",
+            "description": "Save short descriptions of parts of source files and documents, many in one call. Read the lines \
+of a part first and say what it does and what it is for. Pass `id` and `text_hash` from list_undescribed. A part that \
+has changed or is gone is listed in `err`; the others are saved.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "text_hash": { "type": "string" },
+                                "summary": { "type": "string", "description": "One or two sentences, at most 300 characters." }
+                            },
+                            "required": ["id", "text_hash", "summary"]
+                        }
+                    }
+                },
+                "required": ["items"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
         }
     ]) else {
         unreachable!("the literal above is an array")
@@ -303,13 +351,14 @@ work with the status create, todo, progress or done.",
             "name": "set_task_status",
             "title": "Move a task to its next status",
             "description": "Move a task one step forward: create -> todo -> progress -> done. Steps cannot be skipped or \
-taken back. Call it with `progress` BEFORE the first change of the code: it records the current git commit and a copy of \
-the graph as the start of the task. Call it with `done` when the work is finished.",
+taken back. Call it with `progress` BEFORE the first change of the code: it records a copy of the graph, and `commit`, as \
+the start of the task. Commit or stash other changes first: an evaluation sees only the commit. Call it with `done` when the work is finished.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "Task id from list_tasks or create_task." },
-                    "status": { "type": "string", "enum": TASK_STATUSES, "description": "The next status." }
+                    "status": { "type": "string", "enum": TASK_STATUSES, "description": "The next status." },
+                    "commit": { "type": "string", "description": "Only with `progress`: the full hash from `git rev-parse HEAD`. Without it the task cannot be evaluated." }
                 },
                 "required": ["id", "status"]
             },
@@ -319,21 +368,16 @@ the graph as the start of the task. Call it with `done` when the work is finishe
 }
 
 /// Handles `tools/call`. Bad arguments become a tool error result the agent can read and fix;
-/// only an unknown tool is a protocol error. Without `tasks` the task tools are unknown.
-pub async fn call(
-    backend: &Backend,
-    structure: &Structure,
-    tasks: Option<&Repository>,
-    params: &Value,
-) -> Result<Value, (i64, String)> {
+/// only an unknown tool is a protocol error. Without `task_tools` the task tools are unknown.
+pub async fn call(backend: &Backend, task_tools: bool, params: &Value) -> Result<Value, (i64, String)> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
         .ok_or((INVALID_PARAMS, "missing tool name".to_owned()))?;
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
-    if let Some(repository) = tasks {
-        if let Some(result) = call_task_tool(backend, repository, name, &args).await {
+    if task_tools {
+        if let Some(result) = call_task_tool(backend, name, &args).await {
             return Ok(result.unwrap_or_else(tool_error));
         }
     }
@@ -382,25 +426,39 @@ pub async fn call(
             Ok(id) => return Ok(tool_result(backend.delete(&skill_path(id)).await, &format!("Skill '{id}' removed."))),
             Err(msg) => return Ok(tool_error(msg)),
         },
-        "file_structure" => return Ok(structure_result(structure.file_structure(&args).await)),
-        "search_structure" => return Ok(structure_result(structure.search_structure(&args).await)),
+        "file_structure" => match parameters(&args, &[("paths", "path"), ("nodes", "node"), ("depth", "depth")]) {
+            Ok(query) => backend.get("/api/structure", &pairs(&query)).await,
+            Err(msg) => return Ok(tool_error(msg)),
+        },
+        "search_structure" => {
+            let names = [("query", "query"), ("types", "type"), ("path", "path"), ("limit", "limit")];
+            match parameters(&args, &names) {
+                Ok(query) => backend.get("/api/structure/search", &pairs(&query)).await,
+                Err(msg) => return Ok(tool_error(msg)),
+            }
+        }
+        "list_undescribed" => match parameters(&args, &[("path", "path"), ("limit", "limit")]) {
+            Ok(query) => backend.get("/api/structure/undescribed", &pairs(&query)).await,
+            Err(msg) => return Ok(tool_error(msg)),
+        },
+        "describe_structure" => match args.get("items") {
+            Some(items) if items.as_array().is_some_and(|a| !a.is_empty()) => {
+                backend.post("/api/structure/descriptions", &json!({ "items": items })).await
+            }
+            _ => return Ok(tool_error("argument 'items' must be a non-empty array".to_owned())),
+        },
         _ => return Err((INVALID_PARAMS, format!("unknown tool: {name}"))),
     };
     Ok(tool_result(reply, "Done."))
 }
 
 /// `None` if `name` is not a task tool; an error is a message about bad arguments.
-async fn call_task_tool(
-    backend: &Backend,
-    repository: &Repository,
-    name: &str,
-    args: &Value,
-) -> Option<Result<Value, String>> {
+async fn call_task_tool(backend: &Backend, name: &str, args: &Value) -> Option<Result<Value, String>> {
     Some(match name {
         "list_tasks" => list_tasks(backend, args).await,
         "get_task" => get_task(backend, args).await,
         "create_task" => create_task(backend, args).await,
-        "set_task_status" => set_task_status(backend, repository, args).await,
+        "set_task_status" => set_task_status(backend, args).await,
         _ => return None,
     })
 }
@@ -422,21 +480,47 @@ async fn create_task(backend: &Backend, args: &Value) -> Result<Value, String> {
     Ok(tool_result(backend.post("/api/task", &body).await, ""))
 }
 
-async fn set_task_status(backend: &Backend, repository: &Repository, args: &Value) -> Result<Value, String> {
+async fn set_task_status(backend: &Backend, args: &Value) -> Result<Value, String> {
     let (id, status) = (string_arg(args, "id")?, string_arg(args, "status")?);
     let mut body = json!({ "status": status });
     let mut done = format!("Task '{id}' has the status {status}.");
-    if status == "progress" {
-        let start = repository.start_commit().await;
-        if let Some(commit) = start.commit {
+    match args.get("commit") {
+        None | Some(Value::Null) if status == "progress" => done.push_str(
+            " No start commit was recorded: it must be set in the UI before the task can be evaluated.",
+        ),
+        None | Some(Value::Null) => {}
+        Some(_) => {
+            let commit = string_arg(args, "commit")?;
             done.push_str(&format!(" Start commit: {commit}."));
-            body["commit"] = Value::String(commit);
-        }
-        if let Some(note) = start.note {
-            done.push_str(&format!(" {note}"));
+            body["commit"] = json!(commit);
         }
     }
     Ok(tool_result(backend.post(&format!("{}/status", task_path(id)), &body).await, &done))
+}
+
+/// Arguments as query parameters, each with its name there. A list becomes a repeated parameter.
+fn parameters<'a>(args: &Value, names: &[(&str, &'a str)]) -> Result<Vec<(&'a str, String)>, String> {
+    let mut query = Vec::new();
+    for (name, parameter) in names {
+        let values = match args.get(*name) {
+            None | Some(Value::Null) => continue,
+            Some(Value::Array(list)) => list.iter().collect(),
+            Some(value) => vec![value],
+        };
+        for value in values {
+            let text = match value {
+                Value::String(text) if !text.trim().is_empty() => text.trim().to_owned(),
+                Value::Number(number) => number.to_string(),
+                _ => return Err(format!("argument '{name}' has an empty or wrong value")),
+            };
+            query.push((*parameter, text));
+        }
+    }
+    Ok(query)
+}
+
+fn pairs<'a>(query: &'a [(&'a str, String)]) -> Vec<(&'a str, &'a str)> {
+    query.iter().map(|(name, value)| (*name, value.as_str())).collect()
 }
 
 fn skill_path(id: &str) -> String {
@@ -489,13 +573,6 @@ fn tool_result(reply: Result<Reply, String>, no_content: &str) -> Value {
             false,
         ),
         Ok(Reply { status, body }) => text_result(format!("Backend returned HTTP {status}: {}", compact(&body)), true),
-        Err(msg) => tool_error(msg),
-    }
-}
-
-fn structure_result(answer: Result<Value, String>) -> Value {
-    match answer {
-        Ok(answer) => text_result(compact(&answer), false),
         Err(msg) => tool_error(msg),
     }
 }
@@ -565,6 +642,8 @@ mod tests {
             "remove_skill",
             "file_structure",
             "search_structure",
+            "list_undescribed",
+            "describe_structure",
         ];
         assert_eq!(names(false), base);
         assert_eq!(names(true), [&base[..], &TASK_TOOLS[..]].concat());
@@ -575,19 +654,12 @@ mod tests {
     /// The arguments are empty, so no call gets as far as the backend.
     #[tokio::test]
     async fn task_tools_are_callable_only_when_they_are_on() {
-        let config = crate::config::Config {
-            api_url: "http://127.0.0.1:1".to_owned(),
-            timeout: std::time::Duration::from_secs(1),
-            task_tools: true,
-        };
-        let backend = Backend::new(&config).unwrap();
-        let structure = Structure::new(Err("not configured".to_owned()));
-        let repository = Repository::new(Err("not configured".to_owned()));
+        let backend = Backend::new(axum::Router::new());
         for name in TASK_TOOLS {
             let params = json!({ "name": name, "arguments": { "status": 1 } });
-            let on = call(&backend, &structure, Some(&repository), &params).await.unwrap();
+            let on = call(&backend, true, &params).await.unwrap();
             assert_eq!(on["isError"], true, "{name}");
-            let off = call(&backend, &structure, None, &params).await.unwrap_err();
+            let off = call(&backend, false, &params).await.unwrap_err();
             assert_eq!(off, (INVALID_PARAMS, format!("unknown tool: {name}")));
         }
     }

@@ -2,6 +2,7 @@
 
 mod config;
 mod embedder;
+mod model;
 mod server;
 mod ui;
 
@@ -13,11 +14,10 @@ use anyhow::{anyhow, Context};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 use whogilty_backend::project::Project;
-use whogilty_mcp::config::MODEL_TIMEOUT;
-use whogilty_mcp::structure::Embedder;
 
 use crate::config::Config;
 use crate::embedder::ExternalEmbedder;
+use crate::model::{Embedder, MODEL_TIMEOUT};
 
 const USAGE: &str = "\
 whogilty

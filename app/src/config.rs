@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
+use tracing::warn;
 use whogilty_backend::config::{Config as BackendConfig, DEFAULT_SIMILARITY_THRESHOLD};
-use whogilty_mcp::config::{
-    model_url, EmbeddingConfig, Endpoint, StructureConfig, SummaryConfig, MODEL_TIMEOUT, SUMMARY_MAX_LENGTH,
-};
+
+use crate::model::{model_url, EmbeddingConfig, Endpoint};
 
 /// Only this computer: there is no authentication.
 const DEFAULT_HOST: &str = "127.0.0.1:2033";
@@ -18,9 +18,8 @@ pub struct Config {
     pub host: String,
     pub task_tools: bool,
     pub backend: BackendConfig,
-    /// For the graph. The structure of files uses the same model.
+    /// For the graph and the structure of files.
     pub embedding: EmbeddingConfig,
-    pub structure: Result<StructureConfig, String>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +38,7 @@ struct File {
 struct Entry {
     database: PathBuf,
     project_name: String,
+    /// Of older versions; the server does not read the project any more.
     project_root: Option<PathBuf>,
 }
 
@@ -61,6 +61,7 @@ struct Model {
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Embedding,
+    /// Of older versions; agents write the descriptions now.
     Summary,
 }
 
@@ -93,22 +94,17 @@ impl Config {
         let embedding = endpoint(&models, Kind::Embedding)?
             .context("models has no entry of the kind embedding: the graph needs an external embedding model")?;
         let embedding = EmbeddingConfig::new(embedding);
-        let summary = endpoint(&models, Kind::Summary)?.map(SummaryConfig::new);
+        if models.iter().any(|model| model.kind == Kind::Summary) {
+            warn!("the model of the kind summary is not used any more, remove it: agents describe the files");
+        }
 
         let count = file.config.len();
         let [entry] = <[Entry; 1]>::try_from(file.config)
             .map_err(|_| anyhow!("config must have exactly one entry, the project, but it has {count}"))?;
         let database = std::path::absolute(base.join(entry.database))?;
-        let root = project_root(entry.project_root.map(|root| base.join(root)), &entry.project_name);
-        let structure = root.map(|root| StructureConfig {
-            root,
-            // The same file: one database is one project.
-            database: Some(database.clone()),
-            summary_max_length: SUMMARY_MAX_LENGTH,
-            model_timeout: MODEL_TIMEOUT,
-            summary,
-            embedding: Some(embedding.clone()),
-        });
+        if entry.project_root.is_some() {
+            warn!("projectRoot is not used any more, remove it: `whogilty-runner index` sends the structure of files");
+        }
         let backend = BackendConfig {
             similarity_threshold: file.similarity_threshold.unwrap_or(DEFAULT_SIMILARITY_THRESHOLD),
             database,
@@ -120,7 +116,6 @@ impl Config {
             task_tools: file.task_tools.unwrap_or(true),
             backend,
             embedding,
-            structure,
         })
     }
 }
@@ -140,15 +135,6 @@ fn endpoint(models: &[Model], kind: Kind) -> Result<Option<Endpoint>> {
     let url = model_url(&format!("host of the {label} model"), model.host.trim()).map_err(|e| anyhow!(e))?;
     let key = model.token.as_deref().map(str::trim).filter(|token| !token.is_empty());
     Ok(Some(Endpoint { url, model: name.to_owned(), key: key.map(str::to_owned) }))
-}
-
-/// A problem only disables the tools that need the files of the project.
-fn project_root(path: Option<PathBuf>, project: &str) -> Result<PathBuf, String> {
-    let path = path.ok_or_else(|| format!("projectRoot of '{project}' is not set in the config of the server"))?;
-    path.canonicalize()
-        .ok()
-        .filter(|p| p.is_dir())
-        .ok_or_else(|| format!("projectRoot of '{project}' is not an existing folder on the server: {}", path.display()))
 }
 
 #[cfg(test)]
@@ -175,20 +161,17 @@ mod tests {
 
     #[test]
     fn defaults_and_relative_paths() {
-        let config = with(&[entry("./a.sqlite", "a", ", projectRoot: .")]).unwrap();
+        let config = with(&[entry("./a.sqlite", "a", "")]).unwrap();
         let base = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!((config.host.as_str(), config.task_tools), ("127.0.0.1:2033", true));
         assert_eq!(config.backend.similarity_threshold, DEFAULT_SIMILARITY_THRESHOLD);
         assert_eq!(config.backend.database, base.join("a.sqlite"));
         assert_eq!((config.embedding.endpoint.url.as_str(), config.embedding.max_input), ("http://localhost:1/v1", 1500));
-        let structure = config.structure.as_ref().unwrap();
-        assert_eq!((&structure.root, &structure.database), (&base.to_owned(), &Some(base.join("a.sqlite"))));
-        assert!(structure.summary.is_none() && structure.embedding.is_some());
     }
 
     #[test]
     fn every_model_has_its_own_server() {
-        let entry = entry("a.sqlite", "a", ", projectRoot: .");
+        let entry = entry("a.sqlite", "a", "");
         let models = |models: &str| parse(&format!("models: [{models}]\nconfig:\n{entry}"));
         let embedding = "{kind: embedding, host: 'http://a/v1', token: '', name: e5}";
         // Upper case works too.
@@ -197,8 +180,6 @@ mod tests {
         let config = models(&format!("{summary}, {embedding}")).unwrap();
         let values = |e: &Endpoint| (e.url.clone(), e.model.clone(), e.key.clone());
         assert_eq!(values(&config.embedding.endpoint), ("http://a/v1".into(), "e5".into(), None));
-        let summary_model = config.structure.as_ref().unwrap().summary.as_ref().unwrap();
-        assert_eq!(values(&summary_model.endpoint), ("https://b/v1".into(), "chat".into(), Some("secret".into())));
 
         assert!(problem(models(summary)).contains("no entry of the kind embedding"));
         assert!(problem(parse(&format!("config:\n{entry}"))).contains("no entry of the kind embedding"));
@@ -206,14 +187,6 @@ mod tests {
         assert!(problem(models("{kind: embedding, host: localhost, name: e5}")).contains("http://"));
         assert!(problem(models("{kind: embedding, host: 'http://x', name: ''}")).contains("name of the embedding"));
         assert!(models("{kind: embedding, host: 'http://x', name: e5, timeout: 5}").is_err(), "no more settings");
-    }
-
-    #[test]
-    fn a_missing_root_is_only_a_problem_of_the_structure() {
-        for more in ["", ", projectRoot: /no/such"] {
-            let config = with(&[entry("a.sqlite", "a", more)]).unwrap();
-            assert!(config.structure.unwrap_err().contains("projectRoot"));
-        }
     }
 
     #[test]
@@ -227,8 +200,9 @@ mod tests {
     }
 
     #[test]
-    fn the_structure_has_no_database_of_its_own() {
-        let entry = entry("a.sqlite", "a", ", projectRoot: ., structureDatabase: s.sqlite");
+    fn settings_of_older_versions() {
+        assert!(with(&[entry("a.sqlite", "a", ", projectRoot: /no/such")]).is_ok(), "only a warning");
+        let entry = entry("a.sqlite", "a", ", structureDatabase: s.sqlite");
         assert!(problem(with(&[entry])).contains("structureDatabase"));
     }
 

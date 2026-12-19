@@ -1,5 +1,6 @@
 //! SQLite schema, row types and small query helpers. One database file = one project.
-//! The tables `structure_*` in the same file belong to the MCP server (`mcp-gateway/src/structure/store.rs`).
+//! The tables `source_*` hold the structure of files (`structure.rs`). Tables `structure_*` are left from older versions,
+//! where the MCP server read the files itself; they are not used and not part of a snapshot.
 
 use std::path::Path;
 use std::time::Duration;
@@ -136,6 +137,33 @@ CREATE TABLE IF NOT EXISTS evaluation_proposals (
     before_values TEXT NOT NULL,
     units         TEXT NOT NULL
 );
+-- The structure of files (structure.rs). `seq` keeps the order of the nodes in their file.
+CREATE TABLE IF NOT EXISTS source_files (
+    path        TEXT PRIMARY KEY,
+    hash        TEXT NOT NULL,
+    commit_hash TEXT
+);
+CREATE TABLE IF NOT EXISTS source_nodes (
+    seq         INTEGER PRIMARY KEY,
+    id          TEXT NOT NULL UNIQUE,
+    path        TEXT NOT NULL REFERENCES source_files(path) ON DELETE CASCADE,
+    parent_id   TEXT,
+    source_type TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    name        TEXT,
+    first_line  INTEGER NOT NULL,
+    last_line   INTEGER NOT NULL,
+    signature   TEXT NOT NULL,
+    comment     TEXT,
+    text_hash   TEXT NOT NULL,
+    description TEXT
+);
+CREATE INDEX IF NOT EXISTS source_nodes_by_path ON source_nodes(path);
+-- A node without a row here is still to be embedded.
+CREATE TABLE IF NOT EXISTS source_vectors (
+    node_id TEXT PRIMARY KEY REFERENCES source_nodes(id) ON DELETE CASCADE,
+    vector  BLOB NOT NULL
+);
 -- One vector per searchable element. target_id may point into any element table, so there is no
 -- foreign key: the triggers below remove the vector of a deleted element.
 CREATE TABLE IF NOT EXISTS vectors (
@@ -159,7 +187,7 @@ END;
 "#;
 
 /// The schema version `init` leaves the database at.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FileInfo {
@@ -262,8 +290,8 @@ fn init(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// A transaction that may write. It waits for other writers here: the MCP server writes the structure into the same
-/// database at any time, and a transaction that reads first and writes later would then fail at once.
+/// A transaction that may write. It waits for other writers here, such as another process
+/// with the same database: a transaction that reads first and writes later would then fail at once.
 /// Must not be called inside a transaction.
 pub fn begin(conn: &Connection) -> rusqlite::Result<Transaction<'_>> {
     Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
@@ -304,7 +332,8 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !has_column(&tx, "tasks", "has_snapshot")? {
         tx.execute_batch("ALTER TABLE tasks ADD COLUMN has_snapshot INTEGER NOT NULL DEFAULT 0;")?;
     }
-    // Versions 10 and 11 only add the evaluation tables and their proposals, which SCHEMA has already created.
+    // Versions 10 and 11 only add the evaluation tables and their proposals, version 12 the structure of files. SCHEMA
+    // has already created them.
     tx.execute_batch(&format!(
         "CREATE INDEX IF NOT EXISTS units_by_parent ON units(parent_id);
          PRAGMA user_version = {SCHEMA_VERSION};"
@@ -318,7 +347,8 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<
     Ok(names.iter().any(|n| n == column))
 }
 
-/// Saves a copy of the database without its tasks, evaluations and structure of files as `target`, see `save_copy`.
+/// Saves a copy of the database without its tasks and evaluations as `target`, see `save_copy`. The structure of files
+/// is included, except the unused tables of older versions.
 pub fn save_snapshot(conn: &Connection, target: &Path) -> Result<()> {
     save_copy(conn, target, write_snapshot).with_context(|| format!("saving snapshot {}", target.display()))
 }

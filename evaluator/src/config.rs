@@ -7,6 +7,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tracing::warn;
 
 const DEFAULT_IMAGE: &str = "ghcr.io/larexsetch/whogilty:latest";
 
@@ -14,7 +15,6 @@ const DEFAULT_IMAGE: &str = "ghcr.io/larexsetch/whogilty:latest";
 pub struct Config {
     pub work_dir: PathBuf,
     pub backend_image: String,
-    pub gateway: PathBuf,
     /// `models` of the config of the application, for the isolated backends.
     pub models: Value,
     pub poll: Duration,
@@ -115,8 +115,8 @@ struct RawConfig {
     #[serde(default)]
     work_dir: PathBuf,
     backend_image: Option<String>,
-    #[serde(default)]
-    gateway: PathBuf,
+    /// Of older versions: agents use the MCP server of the isolated backend now.
+    gateway: Option<PathBuf>,
     #[serde(default)]
     models: Value,
     poll_seconds: Option<u64>,
@@ -174,7 +174,9 @@ impl Config {
         } else if work_dir.to_string_lossy().contains(':') {
             problems.add("workDir must not contain ':', which Docker does not accept in a volume");
         }
-        let gateway = problems.file("gateway", base, &raw.gateway);
+        if raw.gateway.is_some() {
+            warn!("gateway is not used any more, remove it from the config");
+        }
         // The application checks the rest, but only after an evaluation was claimed.
         let is_set = |value: &Value| value.as_str().is_some_and(|v| !v.trim().is_empty());
         let is_embedding = |m: &Value| m["kind"] == "embedding" && is_set(&m["host"]) && is_set(&m["name"]);
@@ -202,7 +204,6 @@ impl Config {
         Ok(Self {
             work_dir,
             backend_image: raw.backend_image.unwrap_or_else(|| DEFAULT_IMAGE.to_owned()),
-            gateway,
             models: raw.models,
             poll: Duration::from_secs(poll_seconds),
             projects,

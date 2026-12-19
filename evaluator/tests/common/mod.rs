@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 use whogilty_backend::api::{router, AppState};
 use whogilty_backend::embed::{Embedder, Role};
 use whogilty_backend::project::Project;
+use whogilty_mcp::backend::Backend;
+use whogilty_mcp::http::{router as mcp, Access};
 use whogilty_runner::agent::Agent;
 use whogilty_runner::config::Config;
 use whogilty_runner::graph::Docker;
@@ -175,7 +177,9 @@ impl World {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address: SocketAddr = listener.local_addr().unwrap();
         std::fs::write(dir.0.join("address"), address.to_string()).unwrap();
-        tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+        let backend = router(state);
+        let app = backend.clone().merge(mcp(Access { backend: Backend::new(backend), task_tools: false }));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self { dir, repo, commit: start, url: format!("http://{address}"), client: reqwest::Client::new() }
     }
 
@@ -192,7 +196,7 @@ impl World {
     /// The config as text, with more lines for the project.
     pub fn config(&self, more: &str) -> String {
         format!(
-            "workDir: ./runs\ngateway: ./docker\nmodels: [{{kind: embedding, host: 'http://model', name: e5}}]\nprojects:\n  - name: test\n    apiUrl: {}/\n    \
+            "workDir: ./runs\nmodels: [{{kind: embedding, host: 'http://model', name: e5}}]\nprojects:\n  - name: test\n    apiUrl: {}/\n    \
              repo: ./repo\n    agent: claude\n    instructions: {{default: ./default.md, whogilty: ./whogilty.md}}\n{more}",
             self.url
         )

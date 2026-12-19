@@ -1682,6 +1682,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1714,23 +1715,12 @@ dependencies = [
 name = "whogilty-mcp"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "axum",
- "ignore",
- "reqwest",
- "rusqlite",
  "serde_json",
- "sha2",
  "tokio",
  "tower",
  "tracing",
- "tracing-subscriber",
- "tree-sitter",
- "tree-sitter-md",
- "tree-sitter-php",
- "tree-sitter-rust",
- "tree-sitter-typescript",
- "uuid",
+ "url",
 ]
 
 [[package]]
@@ -1749,6 +1739,23 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "whogilty-backend",
+ "whogilty-mcp",
+ "whogilty-structure",
+]
+
+[[package]]
+name = "whogilty-structure"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "sha2",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-md",
+ "tree-sitter-php",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+ "uuid",
 ]
 
 [[package]]

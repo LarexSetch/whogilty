@@ -6,6 +6,7 @@ use std::sync::{Mutex, MutexGuard, RwLock};
 use anyhow::{anyhow, Context, Result};
 use rusqlite::Connection;
 use serde_json::Value;
+use tracing::warn;
 
 use crate::embed::{Embedder, Role};
 use crate::evaluation::{self, Agent, Claim, Evaluation, EvaluationView, RunReport, RunView};
@@ -15,6 +16,7 @@ use crate::query::{self, Context as UnitContext, Expansion, Graph};
 use crate::search::{self, Searcher, TargetType};
 use crate::skill::{self, Skill, SkillError};
 use crate::store::{self, SkillRef};
+use crate::structure::{self, Described, Description, FileRef, FileUpload};
 use crate::task::{self, Status, Task, TaskError, TaskRef};
 
 /// Raw vector hits taken before grouping them into units.
@@ -25,6 +27,18 @@ const CONTEXT_TARGETS: &[TargetType] = &[TargetType::Unit, TargetType::File, Tar
 pub const TOP_UNITS: usize = 3;
 /// Skills returned by a skill search with a query.
 pub const TOP_SKILLS: usize = 3;
+/// Nodes of the structure that are embedded together.
+const EMBED_BATCH: usize = 32;
+/// After so many failed requests in a row the embedding model is not asked again until the next change or search.
+const EMBED_FAILURES: usize = 3;
+
+/// Whether the structure is being embedded.
+#[derive(Default)]
+struct Embedding {
+    running: bool,
+    /// Nodes were changed since the work started.
+    again: bool,
+}
 
 pub struct Project {
     pub name: String,
@@ -32,6 +46,7 @@ pub struct Project {
     searcher: RwLock<Searcher>,
     /// Where the snapshots of started tasks are saved; `None` for an in-memory project.
     snapshots: Option<PathBuf>,
+    embedding: Mutex<Embedding>,
 }
 
 impl Project {
@@ -54,6 +69,7 @@ impl Project {
             conn: Mutex::new(conn),
             searcher: RwLock::new(searcher),
             snapshots,
+            embedding: Mutex::default(),
         })
     }
 
@@ -66,7 +82,105 @@ impl Project {
         let conn = self.conn()?;
         let count = search::reindex(&conn, embedder)?;
         self.reload_searcher(&conn)?;
+        structure::forget_vectors(&conn)?;
+        drop(conn);
+        self.embed_structure(embedder)?;
         Ok(count)
+    }
+
+    pub fn structure_files(&self) -> Result<Vec<FileRef>> {
+        Ok(structure::files(&*self.conn()?)?)
+    }
+
+    pub fn put_structure(&self, files: &[FileUpload]) -> Result<(), TaskError> {
+        structure::put_files(&*self.conn()?, files)
+    }
+
+    pub fn delete_structure(&self, paths: &[String]) -> Result<()> {
+        Ok(structure::delete_files(&*self.conn()?, paths)?)
+    }
+
+    pub fn structure(&self, paths: &[String], nodes: &[String], depth: usize) -> Result<Value> {
+        Ok(structure::view(&*self.conn()?, paths, nodes, depth)?)
+    }
+
+    pub fn describe_structure(&self, items: &[Description]) -> Result<Described, TaskError> {
+        structure::describe(&*self.conn()?, items)
+    }
+
+    pub fn undescribed_structure(&self, path: Option<&str>, limit: usize) -> Result<Value> {
+        Ok(structure::undescribed(&*self.conn()?, path, limit)?)
+    }
+
+    pub fn search_structure(
+        &self,
+        embedder: &dyn Embedder,
+        query: &str,
+        types: &[String],
+        path: Option<&str>,
+        limit: usize,
+    ) -> Result<Value> {
+        let vector = embedder.embed(query, Role::Query).context("computing query embedding")?;
+        Ok(structure::search(&*self.conn()?, &vector, types, path, limit)?)
+    }
+
+    /// Makes the missing vectors of the structure. Returns at once if another thread does it: that one looks again.
+    pub fn embed_structure(&self, embedder: &dyn Embedder) -> Result<()> {
+        {
+            let mut embedding = self.embedding()?;
+            if embedding.running {
+                embedding.again = true;
+                return Ok(());
+            }
+            embedding.running = true;
+        }
+        loop {
+            let result = self.embed_pending(embedder);
+            let mut embedding = self.embedding()?;
+            if result.is_err() || !std::mem::take(&mut embedding.again) {
+                *embedding = Embedding::default();
+                return result;
+            }
+        }
+    }
+
+    /// The database is free while the model works.
+    fn embed_pending(&self, embedder: &dyn Embedder) -> Result<()> {
+        let (mut last, mut failures) = (0, 0);
+        loop {
+            let nodes = structure::pending(&*self.conn()?, last, EMBED_BATCH)?;
+            let Some(node) = nodes.last() else { return Ok(()) };
+            last = node.seq;
+            let texts: Vec<&str> = nodes.iter().map(|node| node.text.as_str()).collect();
+            if let Ok(vectors) = embedder.embed_passages(&texts) {
+                let conn = self.conn()?;
+                let tx = store::begin(&conn)?;
+                for (node, vector) in nodes.iter().zip(vectors) {
+                    structure::save_vector(&tx, node, &vector)?;
+                }
+                tx.commit()?;
+                failures = 0;
+                continue;
+            }
+            // One text may be the reason; the others must not wait for it.
+            for node in &nodes {
+                match embedder.embed(&node.text, Role::Passage) {
+                    Ok(vector) => {
+                        structure::save_vector(&*self.conn()?, node, &vector)?;
+                        failures = 0;
+                    }
+                    Err(err) if failures + 1 == EMBED_FAILURES => return Err(err),
+                    Err(err) => {
+                        warn!("a part of a file is not embedded: {err:#}");
+                        failures += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn embedding(&self) -> Result<MutexGuard<'_, Embedding>> {
+        self.embedding.lock().map_err(|_| anyhow!("embedding lock poisoned"))
     }
 
     pub fn contextualize(&self, embedder: &dyn Embedder, text: &str, threshold: f32) -> Result<UnitContext> {
