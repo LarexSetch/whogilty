@@ -23,6 +23,9 @@ make up-local              # or build the image from this checkout and start
 * The config and databases live in the mounted folder `./data/`. Starting a task saves a copy of the project database,
   without tasks and the structure of files, in `./data/snapshots/`; deleting the task removes it. Approving graph changes saves a backup of the whole database
   there, `before-<evaluation id>.sqlite`, which is kept until you delete it.
+* Git ignores everything in `./data/` except `whogilty.sqlite`, the shared graph of whogilty itself. To use it, add a project
+  with `database: "./whogilty.sqlite"` to the config. Stop whogilty before you commit it: recent changes may be only in the
+  `-wal` file, which git ignores.
 
 `make up` uses `ghcr.io/larexsetch/whogilty` (linux/amd64); set `REGISTRY=...` for another registry. `make up-local` tags
 its image `whogilty/whogilty:local`. Stop with `make down`; `make help` lists the other targets.
