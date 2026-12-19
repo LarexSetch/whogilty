@@ -278,7 +278,7 @@ and `structure_background` (`owner`, `expires`: the lock of step 4).
 ## Configuration
 
 In the application these are `projectRoot`, `database` and `models` of the configuration file
-([specs.md](specs.md#configuration)); relative paths there start at the folder of the file. The variables below are for the stdio
+([configuration.md](configuration.md)); relative paths there start at the folder of the file. The variables below are for the stdio
 program `whogilty-mcp`.
 
 Only `PROJECT_ROOT` is required. Without it, or with a path that is not an existing folder, the structure tools return an

@@ -12,7 +12,7 @@ The graph holds:
   and documents that use them.
 
 Every node has an embedding, so agents can search the graph with a natural-language task description
-(English and Russian). The full specification is in [docs/specs.md](docs/specs.md); how texts are embedded and
+(English and Russian). The specification starts at [docs/specs.md](docs/specs.md), which links to its parts; how texts are embedded and
 searched is in [docs/embedding.md](docs/embedding.md) and [docs/search.md](docs/search.md). The entities are described in
 [docs/domains/unit.md](docs/domains/unit.md), [docs/domains/skill.md](docs/domains/skill.md),
 [docs/domains/task.md](docs/domains/task.md), [docs/domains/evaluation.md](docs/domains/evaluation.md),

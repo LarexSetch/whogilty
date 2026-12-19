@@ -9,7 +9,7 @@ Skill
   explanation: string - detailed info: when the skill is needed and how to apply it; non-empty
 ```
 
-Every skill has a vector of its description only, stored as described in [vector.md](vector.md); the operations are in [specs.md](../specs.md).
+Every skill has a vector of its description only, stored as described in [vector.md](vector.md); the operations are in [api/skills.md](../api/skills.md).
 
 ## Edges
 

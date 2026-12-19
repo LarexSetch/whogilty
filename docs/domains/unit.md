@@ -2,7 +2,7 @@
 
 The responsibility graph: units (areas of responsibility) and the files and documents they contain. Skills used by them are described in [skill.md](skill.md).
 
-Every unit, file and document has a vector, stored as described in [vector.md](vector.md); the operations are in [specs.md](../specs.md).
+Every unit, file and document has a vector, stored as described in [vector.md](vector.md); the operations are in [specs.md](../specs.md#operations).
 
 ## Vertices
 

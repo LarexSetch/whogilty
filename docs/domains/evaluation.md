@@ -114,4 +114,4 @@ Runs and proposals are accepted only while the evaluation is claimed: `running`,
 
 A task with an active evaluation cannot be deleted. Otherwise its evaluations are deleted with it.
 
-The operations are in [specs.md](../specs.md#evaluations).
+The operations are in [api/evaluations.md](../api/evaluations.md).

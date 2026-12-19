@@ -40,4 +40,4 @@ Tasks that were started before snapshots existed have none, and it cannot be add
 
 A task with an active evaluation cannot be deleted. Otherwise its evaluations are deleted with it.
 
-The operations are in [specs.md](../specs.md#tasks).
+The operations are in [api/tasks.md](../api/tasks.md).
