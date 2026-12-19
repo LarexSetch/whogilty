@@ -15,8 +15,12 @@ make up-local              # or build the image from this checkout and start
 * UI: <http://localhost:2033/>
 * API: <http://localhost:2033/api/...>
 * MCP: <http://localhost:2033/mcp>
-* A model server on the host is `http://host.docker.internal:<port>` in the config, not `localhost`.
-* The port is published only on this computer.
+* The embedding model `multilingual-e5-small` runs in the container `embedding`, at `http://localhost:11434/v1` in the
+  config. It shares the network of whogilty and listens on its loopback only, so nothing else can reach it. It needs
+  about 1.2 GB of memory and downloads the model on the first start; until it is ready, searches and graph changes fail.
+* Another model server on the host is `http://host.docker.internal:<port>` in the config, not `localhost`.
+* The port is published only on this computer. From outside, Traefik serves <https://whogilty.airux.org> and asks for a
+  password, see [Traefik](#traefik).
 * After a change of the embedding model: `docker compose stop`, `docker compose run --rm whogilty whogilty reindex`, then
   `make up` or `make up-local` again. For a local image, set the variables of the `Makefile` for both commands too.
 * The project itself is not mounted: `whogilty-runner index` sends the [structure of its files](file-structure.md#indexing).
@@ -33,6 +37,18 @@ Check that it is up:
 curl http://localhost:2033/health
 curl http://localhost:2033/api/graph
 ```
+
+### Traefik
+
+The labels in `docker-compose.yml` route `whogilty.airux.org` to the container through the external network `proxy`
+(once: `docker network create proxy`). whogilty has no authentication, so Traefik asks for a user and password. Compose
+does not start without them in `.env`, which git ignores. Keep the single quotes, the hash contains `$`:
+
+```bash
+echo "WHOGILTY_BASIC_AUTH='admin:$(openssl passwd -apr1)'" >> .env
+```
+
+Remote agents use `https://whogilty.airux.org/mcp` with the header `Authorization: Basic <base64 of user:password>`.
 
 ## Without Docker
 
@@ -78,6 +94,6 @@ One whogilty works with one project now:
   `multilingual-e5-small`, run `whogilty reindex` once.
 * Remove every `api_token`.
 * Clients no longer send a token.
-* `docker-compose.yml` has no Traefik route any more: without authentication it must not be public.
+* The Traefik route needs `WHOGILTY_BASIC_AUTH` in `.env`, see [Traefik](#traefik).
 * The port is 2033, not 8080. `make up` removes the old `backend`, `ui` and `router` containers.
 * Agents use `http://<host>:2033/mcp`.

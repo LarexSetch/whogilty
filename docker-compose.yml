@@ -14,9 +14,48 @@ services:
       APP_HOST: 0.0.0.0:2033
       RUST_LOG: info
     ports:
-      # Only this computer: there is no authentication
+      # Only this computer, without a password. Outside traffic must come through Traefik, which asks for one
       - "127.0.0.1:2033:2033"
     extra_hosts:
       # A model server on the host is http://host.docker.internal:<port>
       - host.docker.internal:host-gateway
     restart: unless-stopped
+    networks:
+      - default
+      - proxy
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - traefik.http.routers.whogilty.rule=Host(`whogilty.airux.org`)
+      - traefik.http.routers.whogilty.entrypoints=websecure
+      # whogilty has no authentication: never remove this middleware from the public route
+      - traefik.http.routers.whogilty.middlewares=whogilty-auth
+      - "traefik.http.middlewares.whogilty-auth.basicauth.users=${WHOGILTY_BASIC_AUTH:?set it in .env, see docs/deployment.md}"
+      - traefik.http.middlewares.whogilty-auth.basicauth.removeheader=true
+      - traefik.http.services.whogilty.loadbalancer.server.port=2033
+
+  # The embedding model. It shares the network of whogilty and listens on its loopback only, so the config says
+  # http://localhost:11434/v1 and nothing else can reach the model.
+  embedding:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    command:
+      - --model-id=intfloat/multilingual-e5-small
+      - --hostname=127.0.0.1
+      - --port=11434
+      - --auto-truncate
+      # Small batches: less memory
+      - --max-batch-tokens=2048
+    network_mode: service:whogilty
+    volumes:
+      # Downloaded on the first start
+      - embedding-model:/data
+    mem_limit: 1500m
+    restart: unless-stopped
+
+volumes:
+  embedding-model:
+
+networks:
+  # Shared with the Traefik stack; create once: docker network create proxy
+  proxy:
+    external: true
