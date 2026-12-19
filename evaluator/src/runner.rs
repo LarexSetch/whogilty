@@ -765,7 +765,7 @@ impl Runner {
         let database = run.graph.join(graph::DATABASE);
         job.stop.or(job.api.download_snapshot(&job.task.id, &database)).await.context("loading the snapshot")?;
         let token = graph::new_token();
-        graph::write_backend_config(&run.graph, &token, job.project.similarity_threshold)?;
+        graph::write_backend_config(&run.graph, &token, job.project.similarity_threshold, &self.config.models)?;
         let url = self.docker.start(&self.config.backend_image, &job.evaluation, &run.graph, job.stop).await?;
         Ok((url, token))
     }

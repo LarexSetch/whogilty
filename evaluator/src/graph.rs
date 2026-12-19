@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::process::Command;
 use uuid::Uuid;
 
@@ -13,15 +13,10 @@ use crate::process::{self, capture, End, Stop};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const PULL_TIMEOUT: Duration = Duration::from_secs(1800);
-/// Loading the embedding model takes a while.
-const START_TIMEOUT: Duration = Duration::from_secs(180);
+const START_TIMEOUT: Duration = Duration::from_secs(60);
 const LABEL: &str = "whogilty.evaluation";
 /// The name of the database in the folder of the graph.
 pub const DATABASE: &str = "graph.sqlite";
-
-/// Fails if a file of the embedding model is missing or not readable for the user of the container.
-const CHECK_MODEL: &str = r#"test -n "$(find "$MODEL_CACHE_DIR" -type f | head -n 1)" &&
-test -z "$(find "$MODEL_CACHE_DIR" ! -readable)""#;
 
 pub struct Docker {
     program: PathBuf,
@@ -52,16 +47,14 @@ impl Docker {
         let label = format!("{LABEL}={evaluation}");
         let common = ["run", "--pull", "never", "--user", &user, "--label", &label];
 
-        let check = ["--rm", "--network", "none", "--entrypoint", "sh", image, "-c", CHECK_MODEL];
-        self.call(&[&common[..], &check].concat(), TIMEOUT)
-            .await
-            .with_context(|| format!("the embedding model in {image} is not readable for the user {user}"))?;
-
         // Not interrupted by a stop: a container that Docker is just creating could not be found for the removal.
         let volume = format!("{}:/data", folder.display());
-        let serve = ["--detach", "--publish", "127.0.0.1::8080", "--volume", &volume, image];
+        // The embedding model may be a server on this computer.
+        let host = "host.docker.internal:host-gateway";
+        let serve =
+            ["--detach", "--publish", "127.0.0.1::2033", "--add-host", host, "--volume", &volume, image];
         let id = self.call(&[&common[..], &serve].concat(), TIMEOUT).await.context("starting the isolated backend")?;
-        let address = self.call(&["port", &id, "8080/tcp"], TIMEOUT).await?;
+        let address = self.call(&["port", &id, "2033/tcp"], TIMEOUT).await?;
         let address = address.lines().next().context("the isolated backend has no port")?;
         let url = format!("http://{address}");
         stop.or(self.healthy(&id, &url)).await?;
@@ -126,10 +119,12 @@ pub fn new_token() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
-/// The config of the isolated backend: one project with this token.
-pub fn write_backend_config(folder: &Path, token: &str, similarity_threshold: f64) -> Result<()> {
+/// The config of the isolated backend: one project with this token, and the models of the real one.
+pub fn write_backend_config(folder: &Path, token: &str, similarity_threshold: f64, models: &Value) -> Result<()> {
     let config = json!({
+        "appHost": "0.0.0.0:2033",
         "similarityThreshold": similarity_threshold,
+        "models": models,
         "config": [{"api_token": token, "database": format!("./{DATABASE}"), "projectName": "evaluation"}],
     });
     Ok(std::fs::write(folder.join("config.yaml"), serde_yaml::to_string(&config)?)?)

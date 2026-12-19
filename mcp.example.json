@@ -1,15 +1,10 @@
 {
   "mcpServers": {
     "whogilty": {
-      "type": "stdio",
-      "command": "/absolute/path/to/whogilty/target/release/whogilty-mcp",
-      "args": [],
-      "env": {
-        "API_URL": "http://localhost:8080",
-        "API_TOKEN": "replace-with-a-long-random-token",
-        "REQUEST_TIMEOUT": "30",
-        "TASK_TOOLS": "on",
-        "PROJECT_ROOT": "/absolute/path/to/your/project"
+      "type": "http",
+      "url": "http://localhost:2033/mcp",
+      "headers": {
+        "Authorization": "Bearer replace-with-a-long-random-token"
       }
     }
   }

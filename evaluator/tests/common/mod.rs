@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use whogilty_backend::api::{router, AppState};
-use whogilty_backend::embed::Embedder;
+use whogilty_backend::embed::{Embedder, Role};
 use whogilty_backend::project::Project;
 use whogilty_runner::agent::Agent;
 use whogilty_runner::config::Config;
@@ -41,10 +41,10 @@ impl Drop for TempDir {
 pub struct WordEmbedder;
 
 impl Embedder for WordEmbedder {
-    fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
+    fn embed(&self, text: &str, _: Role) -> anyhow::Result<Vec<f32>> {
         let mut vector = vec![0.0f32; 256];
         for word in text.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase) {
-            if !word.is_empty() && word != "passage" && word != "query" {
+            if !word.is_empty() {
                 let hash = word.bytes().fold(2_166_136_261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619));
                 vector[(hash % 256) as usize] += 1.0;
             }
@@ -60,7 +60,6 @@ state="$here/containers"
 echo "$*" >> "$here/docker.calls"
 case "$1" in
   run)
-    case " $* " in *" --entrypoint "*) exit 0;; esac
     for arg in "$@"; do case "$arg" in *:/data) cp "${arg%:/data}/config.yaml" "$here/backend.yaml";; esac; done
     mkdir -p "$state"; touch "$state/c1"; echo c1;;
   port) cat "$here/address";;
@@ -78,7 +77,6 @@ here="$(dirname "$0")"
 state="$here/containers"
 case "$1" in
   run)
-    case " $* " in *" --entrypoint "*) exit 0;; esac
     echo run >> "$here/started"
     for arg in "$@"; do case "$arg" in *:/data) data="${arg%:/data}";; esac; done
     id="$(basename "$data")"
@@ -197,7 +195,7 @@ impl World {
     /// The config as text, with more lines for the project.
     pub fn config(&self, more: &str) -> String {
         format!(
-            "workDir: ./runs\ngateway: ./docker\nprojects:\n  - name: test\n    apiUrl: {}/\n    apiToken: {TOKEN}\n    \
+            "workDir: ./runs\ngateway: ./docker\nmodels: {{apiUrl: 'http://model', embedding: {{model: e5}}}}\nprojects:\n  - name: test\n    apiUrl: {}/\n    apiToken: {TOKEN}\n    \
              repo: ./repo\n    agent: claude\n    instructions: {{default: ./default.md, whogilty: ./whogilty.md}}\n{more}",
             self.url
         )

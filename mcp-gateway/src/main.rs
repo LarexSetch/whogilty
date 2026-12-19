@@ -1,13 +1,5 @@
-//! Whogilty MCP gateway: a stdio MCP server that forwards tool calls to the backend and answers
-//! questions about the structure of project files itself.
+//! Whogilty MCP gateway over stdio, for a project on another computer than the application.
 //! stdout carries only MCP JSON-RPC messages; all logs go to stderr.
-
-mod backend;
-mod config;
-mod git;
-mod rpc;
-mod structure;
-mod tools;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -17,10 +9,11 @@ use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use crate::backend::Backend;
-use crate::config::{project_root_from_env, Config, StructureConfig};
-use crate::git::Repository;
-use crate::structure::Structure;
+use whogilty_mcp::backend::Backend;
+use whogilty_mcp::config::{project_root_from_env, Config, StructureConfig};
+use whogilty_mcp::git::Repository;
+use whogilty_mcp::rpc;
+use whogilty_mcp::structure::Structure;
 
 #[tokio::main]
 async fn main() -> ExitCode {

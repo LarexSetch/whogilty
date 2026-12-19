@@ -289,7 +289,7 @@ async fn start_both(
     std::fs::copy(&database, after.join(graph::DATABASE))?;
     let start = async |folder: &Path| {
         let token = graph::new_token();
-        graph::write_backend_config(folder, &token, project.similarity_threshold)?;
+        graph::write_backend_config(folder, &token, project.similarity_threshold, &config.models)?;
         let url = docker.start(&config.backend_image, id, folder, stop).await?;
         Api::isolated(url, token)
     };
@@ -344,11 +344,10 @@ async fn suggest(
         if !(-1.0..=1.0).contains(&threshold) {
             continue;
         }
-        // Each backend needs memory for its own model.
         docker.remove(id, &folder.join("backend.log")).await?;
         let data = folder.join("after");
         let token = graph::new_token();
-        graph::write_backend_config(&data, &token, threshold)?;
+        graph::write_backend_config(&data, &token, threshold, &config.models)?;
         let url = docker.start(&config.backend_image, id, &data, stop).await?;
         let (used, then) = stop.or(hits(past, &Api::isolated(url, token)?, &project.repo)).await?;
         let is_best = best.as_ref().is_none_or(|best| (then.used, best.then.noise) > (best.then.used, then.noise));

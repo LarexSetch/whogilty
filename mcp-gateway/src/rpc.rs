@@ -1,4 +1,4 @@
-//! Minimal MCP (JSON-RPC 2.0 over stdio) server: initialize, ping, tools/list, tools/call.
+//! Minimal MCP (JSON-RPC 2.0) server, without a transport: initialize, ping, tools/list, tools/call.
 
 use serde_json::{json, Value};
 use tracing::{debug, warn};
@@ -9,7 +9,7 @@ use crate::structure::Structure;
 use crate::tools;
 
 /// Protocol versions this server speaks, newest first.
-const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "\
 Whogilty stores the responsibility graph of this codebase: units (areas of responsibility), \
@@ -30,7 +30,7 @@ pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 
-/// Handles one incoming line. Returns the response to write, or `None` for notifications.
+/// Handles one incoming message. Returns the response to write, or `None` for notifications.
 /// Without `tasks` the task tools do not exist.
 pub async fn handle(
     backend: &Backend,

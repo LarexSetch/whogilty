@@ -1,38 +1,26 @@
 # Two ways to run (see the Makefile):
-#   make up        pull the published images from the registry
-#   make up-local  build the images from this checkout
-# WHOGILTY_REGISTRY and WHOGILTY_VERSION select the images; a local build tags them with the same names.
+#   make up        pull the published image from the registry
+#   make up-local  build the image from this checkout
+# WHOGILTY_REGISTRY and WHOGILTY_VERSION select the image; a local build tags it with the same name.
 services:
-  backend:
-    image: ${WHOGILTY_REGISTRY:-ghcr.io/larexsetch}/whogilty-backend:${WHOGILTY_VERSION:-latest}
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
+  whogilty:
+    image: ${WHOGILTY_REGISTRY:-ghcr.io/larexsetch}/whogilty:${WHOGILTY_VERSION:-latest}
+    build: .
     volumes:
       - ./data:/data
+      # For file_structure, search_structure and start commits: mount each project and set its projectRoot.
+      # - /path/to/project-a:/projects/project-a
     environment:
       CONFIG_PATH: /data/config.yaml
+      # All interfaces of the container. The ports below decide who can reach it.
+      APP_HOST: 0.0.0.0:2033
       RUST_LOG: info
-    restart: unless-stopped
-
-  ui:
-    image: ${WHOGILTY_REGISTRY:-ghcr.io/larexsetch}/whogilty-ui:${WHOGILTY_VERSION:-latest}
-    build: ./ui
-    environment:
-      # Empty: the UI calls /api on its own origin (the router).
-      API_HOST: ""
-    restart: unless-stopped
-
-  router:
-    image: nginx:1.27-alpine
-    volumes:
-      - ./docker/router/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     ports:
       # Loopback only: outside traffic must come through Traefik
-      - "127.0.0.1:8080:80"
-    depends_on:
-      - backend
-      - ui
+      - "127.0.0.1:2033:2033"
+    extra_hosts:
+      # A model server on the host is http://host.docker.internal:<port>
+      - host.docker.internal:host-gateway
     restart: unless-stopped
     networks:
       - default
@@ -42,7 +30,7 @@ services:
       - traefik.docker.network=proxy
       - traefik.http.routers.whogilty.rule=Host(`whogilty.airux.org`)
       - traefik.http.routers.whogilty.entrypoints=websecure
-      - traefik.http.services.whogilty.loadbalancer.server.port=80
+      - traefik.http.services.whogilty.loadbalancer.server.port=2033
 
 networks:
   # Shared with the Traefik stack; create once: docker network create proxy

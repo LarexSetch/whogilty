@@ -8,7 +8,7 @@ The backend validates every write and computes the search vectors, so it must be
 
 Environment:
     API_TOKEN  token of the project in data/config.yaml (required)
-    API_URL    backend or router base URL (default http://localhost:8080)
+    API_URL    base URL of whogilty (default http://localhost:2033)
 
 Only adds what is missing: nodes are matched by kind and name, and existing nodes, relations and code
 links are never changed or removed. It is safe to run again, also after an interrupted run. Units and
@@ -560,7 +560,7 @@ def main():
     token = os.environ.get("API_TOKEN", "").strip()
     if not token:
         parser.error("set API_TOKEN to the token of the project")
-    api = Api(os.environ.get("API_URL", "").strip() or "http://localhost:8080", token)
+    api = Api(os.environ.get("API_URL", "").strip() or "http://localhost:2033", token)
     try:
         seed(api, args.project, args.dry_run)
     except SeedError as e:

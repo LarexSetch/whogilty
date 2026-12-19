@@ -346,26 +346,25 @@ A refused request changes nothing.
 
 # Architecture
 
-```
-[AI Agent] -(MCP)-> [MCP Gateway] [MCP Gateway] -(REST API)-> [Backend] [Browser] --> [Graph UI] [UI Graph] --> [Backend]
+One program, `whogilty`, with separate modules. It listens on one address and routes by path:
 
-[Backend] --> [SQLite]  [Backend]: Rust + SQLite (en+rus) + fastembed-rs [MCP Gateway]: Rust
-[Graph UI]: Typescript 
-; Authorization by token (saved on backend) 
-```
+| Path              | Module       | Crate or folder |
+|-------------------|--------------|-----------------|
+| `/api`, `/health` | Backend      | `backend/`      |
+| `/mcp`            | MCP Gateway  | `mcp-gateway/`  |
+| `/`               | Graph UI     | `ui/`           |
 
-* MCP Gateway - runs locally on the side where the agent is located and communicates over HTTP with authorization. It also parses, stores and searches the structure of project files on its own ([file-structure.md](file-structure.md)); this never goes to the Backend
-* Evaluation Runner - runs on the host next to the source, takes queued evaluations from the Backend and repeats their tasks in git worktrees, see [evaluation-runner.md](evaluation-runner.md). The Backend never starts anything
-* Graph UI - displays the interface with data
-* Docker - assembles all applications into a common chain
-  * Backend - compiled binary with a mounted database and the `multilingual-e5-small` model baked into the Docker image at build time (no runtime download).
-  * Frontend - nginx with static files
-  * Router - nginx router
+* Application (`app/`) - reads the configuration, creates the modules and their router. It is the only part that knows all modules
+* MCP Gateway - calls the Backend through its routes inside the process, with the token of the request. It also parses, stores and searches the structure of project files on its own ([file-structure.md](file-structure.md)); this never goes to the Backend. The same module is also a separate stdio program, `whogilty-mcp`, which runs next to the agent and calls the Backend over HTTP
+* Graph UI - TypeScript, built by the build of the application and kept inside the binary
+* Models - external, behind an OpenAI-compatible API. None is built in
+* Evaluation Runner - a separate program on the host next to the source, takes queued evaluations from the Backend and repeats their tasks in git worktrees, see [evaluation-runner.md](evaluation-runner.md). The Backend never starts anything
+* Docker - one image with the binary; config and databases are mounted
 
 ## Backend Requirements
 
 * Written in Rust, implements handling for the endpoints described above
-* Interacts with an SQLite database and calculates embeddings via `fastembed-rs` using `multilingual-e5-small`
+* Interacts with an SQLite database and gets embeddings from an external model, see [embedding.md](embedding.md)
 * Implements vector search via in-memory brute-force scan in Rust (no `sqlite-vec` extension required)
 * Implements simple authorization using a predefined token
 * Must be able to work with different projects. Isolation must be implemented at the DB level: one database = one project
@@ -374,29 +373,44 @@ A refused request changes nothing.
 
 ## Configuration
 
+One file for the whole application. Relative paths start at its folder.
+
 ```env
 CONFIG_PATH=./config.yaml
+APP_HOST=0.0.0.0:2033     # optional, replaces appHost
 ```
 
 ```yaml
-similarityThreshold: float # optional, default 0.35; minimum cosine similarity for contextualize and skill search hits, shared by all projects
+appHost: string            # default 0.0.0.0:2033
+similarityThreshold: float # default 0.35; minimum cosine similarity for contextualize and skill search hits, shared by all projects
+taskTools: bool            # default true; with false the task tools are neither listed nor callable
+models:
+  apiUrl: string           # base URL of an OpenAI-compatible API
+  apiKey: string|null
+  timeout: int             # seconds for one request, default 30
+  embedding: {model: string, maxInput: 1500}   # required; for the graph and the structure of files
+  summary: {model: string, concurrency: 2, language: English, maxInput: 16000, maxLength: 300}   # optional
 config:
   - api_token: string
-    database: string # database absolute or relative path *.sqlite 
-    projectName: string 
+    database: string
+    projectName: string
+    projectRoot: string|null        # files of the project on the server
+    structureDatabase: string|null  # default <projectRoot>/.whogilty/database/files-structure.sqlite
 ```
+
+A missing or wrong `projectRoot` disables only the structure tools and the start commit of that project. Every other problem stops the start.
 
 ## MCP Gateway Requirements
 
 * Thin adapter implementing interaction with the Backend API, written in Rust. For the responsibility graph it is stateless
 * Its only state is the structure of project files, kept in its own SQLite database, see [file-structure.md](file-structure.md). A failure of this part never affects the other tools
-* Must run on the client (agent) side and have a stdio interaction interface
-* Logs strictly to stderr (to avoid breaking stdio)
+* Streamable HTTP at `/mcp`: every POST is one JSON-RPC message with a plain JSON answer, 202 for a notification. No sessions and no stream, so GET and DELETE are 405. 401 without a valid token, 403 for an `Origin` of another host, 400 for an unknown `MCP-Protocol-Version`
+* Also stdio, as the program `whogilty-mcp` on the side of the agent; it logs strictly to stderr
 * Returns backend answers as compact JSON (no indentation) to save agent tokens
 
-## Configuration
+## Configuration of the Stdio Program
 
-Checked before launch to verify whether values are set.
+The application takes these values from its configuration file. Checked before launch to verify whether values are set.
 
 ```
 API_URL=
@@ -434,9 +448,9 @@ The last two are defined in [file-structure.md](file-structure.md#tools). Tasks 
 
 ### Start Commit
 
-With `status: "progress"` the gateway runs `git rev-parse HEAD` in `PROJECT_ROOT`, directly and not through a shell, and sends the result as `commit`. The task starts in any case, and the answer says what is missing:
+With `status: "progress"` the gateway runs `git rev-parse HEAD` in the project root (`projectRoot` or `PROJECT_ROOT`), directly and not through a shell, and sends the result as `commit`. The task starts in any case, and the answer says what is missing:
 
-* Without a usable `PROJECT_ROOT`, git, a repository or a commit, no commit is sent, and it must be set in the UI
+* Without a usable project root, git, a repository or a commit, no commit is sent, and it must be set in the UI
 * With uncommitted changes, including untracked files, the commit is sent, but an evaluation will not see these changes
 
 ## Graph UI Requirements

@@ -8,14 +8,22 @@ Retrieving Context, Graph Mutation, Searching Skills and the skill endpoints.
 
 ## Model
 
-* `multilingual-e5-small` through `fastembed-rs` (English and Russian).
-* The model needs a role prefix on every text: `passage: ` for stored text, `query: ` for a search string. Without the
-  prefix the vectors are not comparable.
+* An external model behind an OpenAI-compatible API (`POST <apiUrl>/embeddings`), set in `models.embedding` of the
+  configuration. No model is built in. One request per text.
+* Some models need a role prefix on every text: one for stored text (`passage`), one for a search string (`query`). It
+  follows from the name of the model: E5 `passage: ` and `query: `, `nomic-embed-text` `search_document: ` and
+  `search_query: `, all others none.
+* A stored text with its prefix is cut to `maxInput` characters, default 1500.
+* The model may be changed at any time; nothing checks or prevents it. Stored vectors are not computed again. Those with
+  another number of dimensions are left out of every search, those with the same number give meaningless scores, until
+  the vertex is written again.
+* If the model does not answer, searches and writes that need a vector fail with the reason, and nothing is saved for
+  them.
 
 ## Source String (stored text)
 
 The source string of a vertex is its text fields joined with a newline (`\n`), in this order, then prefixed with
-`passage: `:
+the passage prefix of the model:
 
 | Vertex   | Fields, in order                 | Computed by                          |
 |----------|----------------------------------|--------------------------------------|
@@ -25,8 +33,8 @@ The source string of a vertex is its text fields joined with a newline (`\n`), i
 | Skill    | `description`                    | `PUT /api/skill/{id}`                 |
 
 ```
-source = "passage: " + join(fields, "\n")
-vector = embed(source)
+source = passage_prefix + join(fields, "\n")
+vector = embed(cut(source, maxInput))
 ```
 
 * For a Unit, `update_unit` uses the fields after the update, so an omitted field keeps its old value in the string.
@@ -38,10 +46,10 @@ vector = embed(source)
 
 ## Search String (input)
 
-The prefix is `query: `, and the input is used as given, without any other changes:
+The query prefix of the model is added, and the input is used as given, without any other changes:
 
 ```
-q = embed("query: " + input)
+q = embed(query_prefix + input)
 ```
 
 The search algorithm, with the limit of every search, is in [search.md](search.md).

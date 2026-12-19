@@ -80,8 +80,9 @@ async fn both_runs_are_equal_isolated_and_reported() {
     assert_eq!(env["PROJECT_ROOT"], json!(folder.join("whogilty-0")));
     let token = env["API_TOKEN"].as_str().unwrap();
     assert!(token.len() == 64 && read("backend.yaml").contains(token), "a random token, the same on both sides");
+    assert!(read("backend.yaml").contains("apiUrl: http://model"), "the isolated backend uses the external model");
     let calls = read("docker.calls");
-    assert!(calls.contains(&format!("--label whogilty.evaluation={id} --detach --publish 127.0.0.1::8080")), "{calls}");
+    assert!(calls.contains(&format!("--label whogilty.evaluation={id} --detach --publish 127.0.0.1::2033")), "{calls}");
 
     assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(world.call("GET", "/api/graph", Value::Null).await, graph);
@@ -226,8 +227,8 @@ async fn without_its_agent_nothing_is_claimed() {
     assert_eq!(world.evaluation(&id).await["status"], "queued");
 }
 
-/// The real Docker with the backend image in `WHOGILTY_TEST_IMAGE`. Loading the model needs more than 700 MB of memory:
-/// `WHOGILTY_TEST_IMAGE=whogilty/whogilty-backend:local cargo test -p whogilty-runner -- --ignored`
+/// The real Docker with the backend image in `WHOGILTY_TEST_IMAGE`. The model is not called:
+/// `WHOGILTY_TEST_IMAGE=whogilty/whogilty:local cargo test -p whogilty-runner -- --ignored`
 #[tokio::test]
 #[ignore = "needs Docker and the backend image"]
 async fn a_real_container_serves_a_copy_of_the_graph() {

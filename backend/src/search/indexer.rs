@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 
-use crate::embed::{passage, Embedder};
+use crate::embed::{Embedder, Role};
 use crate::search::TargetType;
 use crate::store::encode_vector;
 
@@ -28,7 +28,7 @@ impl Source<'_> {
         }
     }
 
-    /// The source string defined in docs/embedding.md, without the `passage: ` prefix.
+    /// The source string defined in docs/embedding.md, without the prefix of the model.
     fn text(&self) -> String {
         match *self {
             Source::Unit { description, bound, .. } => [description, bound].join("\n"),
@@ -41,7 +41,7 @@ impl Source<'_> {
 
 /// Computes the vector of an element and creates or replaces its row in `vectors`.
 pub fn index(conn: &Connection, embedder: &dyn Embedder, source: Source<'_>) -> Result<()> {
-    let vector = embedder.embed(&passage(&source.text())).context("computing embedding")?;
+    let vector = embedder.embed(&source.text(), Role::Passage).context("computing embedding")?;
     let (target_type, target_id) = source.target();
     conn.execute(
         "INSERT INTO vectors (target_type, target_id, vector) VALUES (?1, ?2, ?3)

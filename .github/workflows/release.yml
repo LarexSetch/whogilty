@@ -1,9 +1,7 @@
 # Runs when a GitHub release is published (its tag, e.g. v0.2.0, is the version).
 # In parallel:
 #   * mcp-gateway binaries for Linux amd64 (Debian/Ubuntu) and macOS arm64, attached to the release
-#   * backend image for linux/amd64
-#   * UI image for linux/amd64
-# Images go to ghcr.io/<owner>/whogilty-backend and ghcr.io/<owner>/whogilty-ui.
+#   * image of the application for linux/amd64: ghcr.io/<owner>/whogilty
 name: release
 
 on:
@@ -19,8 +17,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  BACKEND_IMAGE: whogilty-backend
-  UI_IMAGE: whogilty-ui
+  IMAGE: whogilty
 
 jobs:
   # ---------------------------------------------------------------- MCP gateway
@@ -86,8 +83,8 @@ jobs:
       - id: owner
         run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
 
-  # ---------------------------------------------------------------- backend image
-  backend:
+  # ---------------------------------------------------------------- application image
+  app:
     needs: meta
     runs-on: ubuntu-24.04
     permissions:
@@ -107,7 +104,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ needs.meta.outputs.owner }}/${{ env.BACKEND_IMAGE }}
+          images: ${{ env.REGISTRY }}/${{ needs.meta.outputs.owner }}/${{ env.IMAGE }}
           flavor: latest=false
           tags: |
             type=semver,pattern={{version}},value=${{ github.event.release.tag_name }}
@@ -118,49 +115,9 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          file: backend/Dockerfile
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=backend
-          cache-to: type=gha,scope=backend,mode=max
-
-  # ---------------------------------------------------------------- UI image
-  ui:
-    needs: meta
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: docker/setup-buildx-action@v3
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ needs.meta.outputs.owner }}/${{ env.UI_IMAGE }}
-          flavor: latest=false
-          tags: |
-            type=semver,pattern={{version}},value=${{ github.event.release.tag_name }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ github.event.release.tag_name }},enable=${{ !github.event.release.prerelease }}
-            type=raw,value=${{ github.event.release.tag_name }}
-            type=raw,value=latest,enable=${{ !github.event.release.prerelease }}
-
-      - uses: docker/build-push-action@v6
-        with:
-          context: ui
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=ui
-          cache-to: type=gha,scope=ui,mode=max
+          cache-from: type=gha,scope=app
+          cache-to: type=gha,scope=app,mode=max

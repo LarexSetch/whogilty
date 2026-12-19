@@ -9,7 +9,7 @@ use tokio::process::Command;
 /// For one git call. A start is never blocked by a slow repository.
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The repository `PROJECT_ROOT` is in. Without a usable root every read reports the problem.
+/// The repository the project root is in. Without a usable root every read reports the problem.
 pub struct Repository {
     root: Result<PathBuf, String>,
 }

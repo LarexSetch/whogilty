@@ -6,14 +6,17 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-const DEFAULT_IMAGE: &str = "ghcr.io/larexsetch/whogilty-backend:latest";
+const DEFAULT_IMAGE: &str = "ghcr.io/larexsetch/whogilty:latest";
 
 /// No `Debug`: it holds tokens.
 pub struct Config {
     pub work_dir: PathBuf,
     pub backend_image: String,
     pub gateway: PathBuf,
+    /// `models` of the config of the application, for the isolated backends.
+    pub models: Value,
     pub poll: Duration,
     pub projects: Vec<Project>,
 }
@@ -115,6 +118,8 @@ struct RawConfig {
     backend_image: Option<String>,
     #[serde(default)]
     gateway: PathBuf,
+    #[serde(default)]
+    models: Value,
     poll_seconds: Option<u64>,
     #[serde(default)]
     projects: Vec<RawProject>,
@@ -173,6 +178,10 @@ impl Config {
             problems.add("workDir must not contain ':', which Docker does not accept in a volume");
         }
         let gateway = problems.file("gateway", base, &raw.gateway);
+        // The application checks the rest, but only after an evaluation was claimed.
+        let is_set = |value: &Value| value.as_str().is_some_and(|v| !v.trim().is_empty());
+        let has_model = is_set(&raw.models["apiUrl"]) && is_set(&raw.models["embedding"]["model"]);
+        problems.check(has_model, "models.apiUrl and models.embedding.model must be set");
         let poll_seconds = raw.poll_seconds.unwrap_or(10);
         problems.check(poll_seconds > 0, "pollSeconds must be > 0");
         problems.check(!raw.projects.is_empty(), "projects is empty");
@@ -196,6 +205,7 @@ impl Config {
             work_dir,
             backend_image: raw.backend_image.unwrap_or_else(|| DEFAULT_IMAGE.to_owned()),
             gateway,
+            models: raw.models,
             poll: Duration::from_secs(poll_seconds),
             projects,
         })
