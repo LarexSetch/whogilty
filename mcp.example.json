@@ -2,7 +2,7 @@
   "mcpServers": {
     "whogilty": {
       "type": "http",
-      "url": "http://localhost:2033/mcp?project=project-a"
+      "url": "http://localhost:2033/mcp"
     }
   }
 }

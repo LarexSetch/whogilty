@@ -15,8 +15,6 @@ use crate::config::Config;
 #[derive(Clone)]
 pub struct Backend {
     transport: Transport,
-    /// `None`: the backend has only one project.
-    project: Option<String>,
 }
 
 #[derive(Clone)]
@@ -38,12 +36,12 @@ impl Backend {
             .build()
             .context("building HTTP client")?;
         let transport = Transport::Http { client, base: config.api_url.clone(), timeout: config.timeout };
-        Ok(Self { transport, project: config.project.clone() })
+        Ok(Self { transport })
     }
 
     /// Calls the routes of the backend without a network.
-    pub fn local(routes: Router, project: String) -> Self {
-        Self { transport: Transport::Local(routes), project: Some(project) }
+    pub fn local(routes: Router) -> Self {
+        Self { transport: Transport::Local(routes) }
     }
 
     pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Reply, String> {
@@ -69,11 +67,9 @@ impl Backend {
         query: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<Reply, String> {
-        let mut query = query.to_vec();
-        query.extend(self.project.as_deref().map(|project| ("project", project)));
         let (status, text) = match &self.transport {
             Transport::Http { client, base, timeout } => {
-                let mut request = client.request(method, format!("{base}{path}")).query(&query);
+                let mut request = client.request(method, format!("{base}{path}")).query(query);
                 if let Some(body) = body {
                     request = request.json(body);
                 }
@@ -90,7 +86,7 @@ impl Backend {
                 (status, response.text().await.map_err(|e| format!("reading backend response failed: {e}"))?)
             }
             Transport::Local(routes) => {
-                let request = local_request(method, path, &query, body)?;
+                let request = local_request(method, path, query, body)?;
                 let response = routes.clone().oneshot(request).await.unwrap_or_else(|never| match never {});
                 let status = response.status().as_u16();
                 let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await;

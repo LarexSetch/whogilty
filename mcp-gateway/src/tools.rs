@@ -577,7 +577,6 @@ mod tests {
     async fn task_tools_are_callable_only_when_they_are_on() {
         let config = crate::config::Config {
             api_url: "http://127.0.0.1:1".to_owned(),
-            project: None,
             timeout: std::time::Duration::from_secs(1),
             task_tools: true,
         };

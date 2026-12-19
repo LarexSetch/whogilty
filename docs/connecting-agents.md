@@ -1,11 +1,11 @@
 # Connecting an AI Agent
 
-The MCP server is at `/mcp` (Streamable HTTP). `?project=<name>` selects the project.
+The MCP server is at `/mcp` (Streamable HTTP).
 
 ## Claude Code
 
 ```bash
-claude mcp add --transport http whogilty "http://localhost:2033/mcp?project=project-a"
+claude mcp add --transport http whogilty http://localhost:2033/mcp
 ```
 
 Add `--scope project` to write the config to `.mcp.json` and share it with the repository.
@@ -20,7 +20,7 @@ Most clients accept the same `mcpServers` JSON block. A ready-to-edit copy is in
   "mcpServers": {
     "whogilty": {
       "type": "http",
-      "url": "http://localhost:2033/mcp?project=project-a"
+      "url": "http://localhost:2033/mcp"
     }
   }
 }
@@ -36,7 +36,6 @@ for `linux-amd64` (Debian 12+, Ubuntu 22.04+) and `macos-arm64` (after a downloa
 ```bash
 claude mcp add whogilty \
   --env API_URL=http://localhost:2033 \
-  --env PROJECT_NAME=project-a \
   --env REQUEST_TIMEOUT=30 \
   --env PROJECT_ROOT=/absolute/path/to/your/project \
   -- /absolute/path/to/whogilty-mcp
@@ -49,11 +48,10 @@ It does not read the config file of the server, only its own environment:
 | `API_URL`         | `http://localhost:2033`  | Base URL of whogilty             |
 | `REQUEST_TIMEOUT` | `30`                     | HTTP request timeout, in seconds         |
 
-Two more variables are optional:
+One more variable is optional:
 
 | Variable     | Default | Description                                                                                  |
 |--------------|---------|----------------------------------------------------------------------------------------------|
-| `PROJECT_NAME` | empty | `projectName` in the config of the server; required if it has several projects                |
 | `TASK_TOOLS` | `on`    | `on` or `off`. With `off` the task tools are neither listed nor callable, and the instructions do not mention them |
 
 The tools `file_structure` and `search_structure` have their own variables. Without `PROJECT_ROOT`, or with a wrong

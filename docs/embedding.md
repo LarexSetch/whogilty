@@ -17,7 +17,7 @@ Retrieving Context, Graph Mutation, Searching Skills and the skill endpoints.
 * The model may be changed at any time; nothing checks or prevents it. Stored vectors are not computed again by themselves. Those with
   another number of dimensions are left out of every search, those with the same number give meaningless scores, until
   the vertex is written again or `whogilty reindex` has run.
-* `whogilty reindex` computes the vectors of all vertices of all projects again. A project gets all new vectors or, if the
+* `whogilty reindex` computes the vectors of all vertices of the project again. It gets all new vectors or, if the
   model fails, keeps all old ones. A running server does not see the new vectors until its restart, so it is stopped first.
 * If the model does not answer, searches and writes that need a vector fail with the reason, and nothing is saved for
   them.

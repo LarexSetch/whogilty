@@ -6,8 +6,8 @@ mod common;
 use axum::http::StatusCode;
 use axum::Router;
 use common::app::{
-    app, call, call_as, create, create_at, download, download_from, file_names, set_status, TempDir, COMMIT, OTHER_PROJECT,
-    STATUSES, PROJECT,
+    app, call, create, create_at, download, download_from, file_names, set_status, TempDir, COMMIT,
+    STATUSES,
 };
 use common::WordEmbedder;
 use rusqlite::Connection;
@@ -140,20 +140,6 @@ async fn bad_input_and_unknown_ids_are_refused() {
     let text = json!({"title": "t", "description": "d"});
     assert_eq!(call(&app, "PUT", "/api/task/unknown", Some(text)).await.0, StatusCode::NOT_FOUND);
     assert_eq!(set_status(&app, "unknown", "todo").await, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn tasks_of_one_project_are_hidden_from_another() {
-    let app = app();
-    let id = create(&app, "private").await;
-    let uri = format!("/api/task/{id}");
-    let text = json!({"title": "t", "description": "d"});
-    assert_eq!(call_as(&app, OTHER_PROJECT, "GET", "/api/task", None).await.1, json!({"items": []}));
-    assert_eq!(call_as(&app, OTHER_PROJECT, "GET", &uri, None).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(call_as(&app, OTHER_PROJECT, "PUT", &uri, Some(text)).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(call_as(&app, OTHER_PROJECT, "DELETE", &uri, None).await.0, StatusCode::NO_CONTENT);
-    assert_eq!(call_as(&app, "wrong", "GET", &uri, None).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(read(&app, &id).await["title"], "private");
 }
 
 #[test]
@@ -307,7 +293,7 @@ async fn the_current_graph_can_be_copied_without_tasks() {
     let ops = [json!({"opid": "u", "op": "create_unit", "description": "payments", "bound": ""})];
     assert!(app.project.mutate(&WordEmbedder, &ops).unwrap().err.is_empty());
 
-    let (status, file) = download_from(&app, PROJECT, "/api/graph/snapshot").await;
+    let (status, file) = download_from(&app, "/api/graph/snapshot").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(file_names(&app.snapshots()), snapshots, "the temporary file is left");
     assert!(!file.windows(13).any(|w| w == b"original text"));
@@ -319,10 +305,6 @@ async fn the_current_graph_can_be_copied_without_tasks() {
     assert_eq!(units(&copy), units(&app.project));
     assert_eq!(copy.contextualize(&WordEmbedder, "payments", 0.1).unwrap().items.len(), 1);
 
-    let other = app.dir.0.join("other.sqlite");
-    std::fs::write(&other, download_from(&app, OTHER_PROJECT, "/api/graph/snapshot").await.1).unwrap();
-    assert_eq!(units(&Project::open("other", &other).unwrap()), json!([]));
-    assert_eq!(download_from(&app, "unknown", "/api/graph/snapshot").await.0, StatusCode::NOT_FOUND);
     assert!(Project::in_memory("memory").unwrap().graph_snapshot().is_err());
 }
 
@@ -348,7 +330,7 @@ async fn a_snapshot_is_the_graph_at_the_start_without_tasks() {
     let before = state(&app.project);
     create(&app, "another secret task").await;
     let id = create_at(&app, "todo").await;
-    assert_eq!(download(&app, PROJECT, &id).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(download(&app, &id).await.0, StatusCode::NOT_FOUND);
     assert_eq!(set_status(&app, &id, "progress").await, StatusCode::NO_CONTENT);
     assert_eq!(file_names(&app.snapshots()), [format!("{id}.sqlite")]);
 
@@ -357,7 +339,7 @@ async fn a_snapshot_is_the_graph_at_the_start_without_tasks() {
     assert!(app.project.mutate(&WordEmbedder, &ops).unwrap().err.is_empty());
     assert_ne!(state(&app.project), before);
 
-    let (status, file) = download(&app, PROJECT, &id).await;
+    let (status, file) = download(&app, &id).await;
     assert_eq!(status, StatusCode::OK);
     for text in ["another secret task", "original text"] {
         assert!(!file.windows(text.len()).any(|w| w == text.as_bytes()), "{text}");
@@ -372,12 +354,9 @@ async fn a_snapshot_is_the_graph_at_the_start_without_tasks() {
     assert_eq!(copy.get_skill("error-handling").unwrap().unwrap().explanation, "Use context.");
     assert!(copy.list_tasks(None).unwrap().is_empty());
 
-    // It is not in another project, and it goes with the task.
-    assert_eq!(download(&app, OTHER_PROJECT, &id).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(download(&app, "wrong", &id).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(download(&app, PROJECT, "unknown").await.0, StatusCode::NOT_FOUND);
+    // It goes with the task.
+    assert_eq!(download(&app, "unknown").await.0, StatusCode::NOT_FOUND);
     let uri = format!("/api/task/{id}");
-    assert_eq!(call_as(&app, OTHER_PROJECT, "DELETE", &uri, None).await.0, StatusCode::NO_CONTENT);
     assert_eq!(file_names(&app.snapshots()).len(), 1);
     assert_eq!(call(&app, "DELETE", &uri, None).await.0, StatusCode::NO_CONTENT);
     assert!(file_names(&app.snapshots()).is_empty());

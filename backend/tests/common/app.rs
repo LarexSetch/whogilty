@@ -1,4 +1,4 @@
-//! Two projects behind the real router, with helpers to call it and to create tasks.
+//! A project behind the real router, with helpers to call it and to create tasks.
 // Every test binary uses only a part of it.
 #![allow(dead_code)]
 
@@ -19,7 +19,6 @@ use whogilty_backend::project::Project;
 use super::WordEmbedder;
 
 pub const PROJECT: &str = "test-project";
-pub const OTHER_PROJECT: &str = "other-project";
 pub const STATUSES: [&str; 4] = ["create", "todo", "progress", "done"];
 
 pub const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -59,19 +58,17 @@ impl Deref for App {
 }
 
 impl App {
-    /// Where the project of `PROJECT` keeps its snapshots.
+    /// Where the project keeps its snapshots.
     pub fn snapshots(&self) -> PathBuf {
         self.dir.0.join("snapshots").join(format!("{PROJECT}.sqlite"))
     }
 }
 
-/// Two projects in one folder, selected by their names. Starting a task needs a database file.
+/// With a database file: starting a task needs one.
 pub fn app() -> App {
     let dir = TempDir::new();
-    let open = |name: &str| Arc::new(Project::open(name, &dir.0.join(format!("{name}.sqlite"))).unwrap());
-    let project = open(PROJECT);
-    let projects = vec![project.clone(), open(OTHER_PROJECT)];
-    App { router: router(AppState::new(projects, Arc::new(WordEmbedder), 0.1)), project, dir }
+    let project = Arc::new(Project::open(PROJECT, &dir.0.join(format!("{PROJECT}.sqlite"))).unwrap());
+    App { router: router(AppState::new(project.clone(), Arc::new(WordEmbedder), 0.1)), project, dir }
 }
 
 pub fn file_names(dir: &Path) -> Vec<String> {
@@ -81,28 +78,21 @@ pub fn file_names(dir: &Path) -> Vec<String> {
     names
 }
 
-pub fn in_project(uri: &str, project: &str) -> String {
-    format!("{uri}{}project={project}", if uri.contains('?') { '&' } else { '?' })
+pub async fn download(app: &Router, id: &str) -> (StatusCode, Vec<u8>) {
+    download_from(app, &format!("/api/task/{id}/snapshot")).await
 }
 
-pub async fn download(app: &Router, project: &str, id: &str) -> (StatusCode, Vec<u8>) {
-    download_from(app, project, &format!("/api/task/{id}/snapshot")).await
-}
-
-pub async fn download_from(app: &Router, project: &str, uri: &str) -> (StatusCode, Vec<u8>) {
-    let request = Request::builder()
-        .uri(in_project(uri, project))
-        .body(Body::empty())
-        .unwrap();
+pub async fn download_from(app: &Router, uri: &str) -> (StatusCode, Vec<u8>) {
+    let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     (status, response.into_body().collect().await.unwrap().to_bytes().to_vec())
 }
 
-pub async fn call_as(app: &Router, project: &str, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+pub async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
     let request = Request::builder()
         .method(method)
-        .uri(in_project(uri, project))
+        .uri(uri)
         .header("content-type", "application/json")
         .body(body.map_or(Body::empty(), |b| Body::from(b.to_string())))
         .unwrap();
@@ -111,10 +101,6 @@ pub async fn call_as(app: &Router, project: &str, method: &str, uri: &str, body:
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
     (status, value)
-}
-
-pub async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
-    call_as(app, PROJECT, method, uri, body).await
 }
 
 pub async fn create(app: &Router, title: &str) -> String {

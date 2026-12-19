@@ -20,8 +20,6 @@ const LONG_TIMEOUT: Duration = Duration::from_secs(600);
 pub struct Api {
     client: Client,
     base: String,
-    /// `None`: the backend has only one project.
-    project: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -66,16 +64,16 @@ pub enum Lease {
 impl Api {
     pub fn new(project: &Project) -> Result<Self> {
         let client = client().build().context("building HTTP client")?;
-        Ok(Self { client, base: project.api_url.clone(), project: Some(project.project_name.clone()) })
+        Ok(Self { client, base: project.api_url.clone() })
     }
 
     /// For a temporary backend on this host.
     pub fn isolated(url: String) -> Result<Self> {
         let client = client().no_proxy().build().context("building HTTP client")?;
-        Ok(Self { client, base: url, project: None })
+        Ok(Self { client, base: url })
     }
 
-    /// Whether the backend answers and knows the project.
+    /// Whether the backend answers.
     pub async fn check(&self) -> Result<()> {
         success(self.send(Method::GET, "/api/task", None, TIMEOUT).await?).await.map(drop)
     }
@@ -204,8 +202,7 @@ impl Api {
     }
 
     fn request(&self, method: Method, path: &str, timeout: Duration) -> RequestBuilder {
-        let project = self.project.as_ref().map(|name| ("project", name));
-        self.client.request(method, format!("{}{path}", self.base)).query(&project.as_slice()).timeout(timeout)
+        self.client.request(method, format!("{}{path}", self.base)).timeout(timeout)
     }
 
     fn unreachable(&self) -> String {

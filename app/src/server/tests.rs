@@ -1,4 +1,4 @@
-//! The whole application without a port: routing, projects, and MCP calls that reach the backend and the files.
+//! The whole application without a port: routing, and MCP calls that reach the backend and the files.
 
 use std::path::{Path, PathBuf};
 
@@ -33,17 +33,22 @@ impl Drop for App {
     }
 }
 
-/// Project `a` has files on the server, `b` has none.
 fn app(name: &str) -> App {
+    app_with(name, ", projectRoot: files")
+}
+
+/// `more` are settings of the project.
+fn app_with(name: &str, more: &str) -> App {
     let folder = std::env::temp_dir().join(format!("whogilty-app-{}-{name}", std::process::id()));
     std::fs::create_dir_all(folder.join("files")).unwrap();
     std::fs::write(folder.join("files/pay.rs"), "pub fn pay_invoice() {}\n").unwrap();
-    let text = "
-models: [{kind: embedding, host: 'http://127.0.0.1:1', name: e5}]
+    let text = format!(
+        "
+models: [{{kind: embedding, host: 'http://127.0.0.1:1', name: e5}}]
 config:
-  - {database: a.sqlite, projectName: a, projectRoot: files}
-  - {database: b.sqlite, projectName: b}
-";
+  - {{database: a.sqlite, projectName: a{more}}}
+"
+    );
     let file = folder.join("config.yaml");
     std::fs::write(&file, text).unwrap();
     let config = Config::load(Path::new(&file), None).unwrap();
@@ -67,9 +72,9 @@ impl App {
     }
 
     /// The result of a tool, and whether it is an error.
-    async fn tool(&self, project: &str, name: &str, arguments: Value) -> (String, bool) {
+    async fn tool(&self, name: &str, arguments: Value) -> (String, bool) {
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}});
-        let (status, _, body) = self.send("POST", &format!("/mcp?project={project}"), &[], call.to_string()).await;
+        let (status, _, body) = self.send("POST", "/mcp", &[], call.to_string()).await;
         assert_eq!(status, 200, "{body}");
         let result = serde_json::from_str::<Value>(&body).unwrap()["result"].clone();
         (result["content"][0]["text"].as_str().unwrap().to_owned(), result["isError"] == true)
@@ -90,12 +95,10 @@ async fn every_module_has_its_paths() {
     // Some MCP clients look here first; a page would be a wrong answer.
     assert_eq!(app.get("/.well-known/oauth-protected-resource").await.0, 404);
 
-    assert_eq!(app.get("/api/project").await.2, r#"{"items":["a","b"]}"#);
-    assert_eq!(app.get("/api/graph").await.0, 400, "two projects and no name");
-    assert_eq!(app.get("/api/graph?project=c").await.0, 404);
+    assert_eq!(app.get("/api/project").await.0, 404, "there is only one project");
     let (status, _, body) = app.get("/api/nothing").await;
     assert_eq!((status, body.as_str()), (404, r#"{"error":"unknown endpoint"}"#));
-    let (status, _, body) = app.get("/api/graph?project=a").await;
+    let (status, _, body) = app.get("/api/graph").await;
     assert!(status == 200 && body.contains("\"a\""), "{body}");
 }
 
@@ -103,11 +106,8 @@ async fn every_module_has_its_paths() {
 async fn mcp_follows_the_http_transport() {
     let app = app("transport");
     let ping = json!({"jsonrpc": "2.0", "id": 7, "method": "ping"}).to_string();
-    let send = async |uri: &str, headers: &[(&str, &str)], body: &str| app.send("POST", uri, headers, body.to_owned()).await.0;
-    let status = async |headers: &[(&str, &str)], body: &str| send("/mcp?project=a", headers, body).await;
+    let status = async |headers: &[(&str, &str)], body: &str| app.send("POST", "/mcp", headers, body.to_owned()).await.0;
     assert_eq!(status(&[], &ping).await, 200);
-    assert_eq!(send("/mcp", &[], &ping).await, 400, "two projects and no name");
-    assert_eq!(send("/mcp?project=x", &[], &ping).await, 404);
     assert_eq!(status(&[], r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await, 202);
     assert_eq!(status(&[], "no json").await, 400);
     assert_eq!(status(&[("mcp-protocol-version", "2025-06-18")], &ping).await, 200);
@@ -115,30 +115,26 @@ async fn mcp_follows_the_http_transport() {
     assert_eq!(status(&[("host", "here:2033"), ("origin", "http://here:2033")], &ping).await, 200);
     assert_eq!(status(&[("host", "here:2033"), ("origin", "http://evil.example")], &ping).await, 403);
     let evil = [("host", "here:2033"), ("origin", "http://evil.example")];
-    assert_eq!(app.send("GET", "/api/graph?project=a", &evil, String::new()).await.0, 403, "the API too");
+    assert_eq!(app.send("GET", "/api/graph", &evil, String::new()).await.0, 403, "the API too");
     assert_eq!(app.get("/mcp").await.0, 405);
 }
 
 #[tokio::test]
-async fn mcp_tools_reach_the_backend_of_their_project() {
+async fn mcp_tools_reach_the_backend_and_the_files() {
     let app = app("tools");
     let ops = json!({"ops": [{"opid": "1", "op": "replace_file", "id": "pay & ü.rs", "responsibility": "pays invoices", "bound": "none"}]});
-    let (answer, failed) = app.tool("a", "mutate_graph", ops).await;
+    let (answer, failed) = app.tool("mutate_graph", ops).await;
     assert!(!failed, "{answer}");
-    let (answer, failed) = app.tool("a", "expand_file", json!({"ids": ["pay & ü.rs"]})).await;
+    let (answer, failed) = app.tool("expand_file", json!({"ids": ["pay & ü.rs"]})).await;
     assert!(!failed && answer.contains("pays invoices"), "{answer}");
-    let (_, failed) = app.tool("b", "expand_file", json!({"ids": ["pay & ü.rs"]})).await;
-    assert!(failed, "another project");
 
     let skill = json!({"id": "a-test-skill", "description": "test skill", "explanation": "do it"});
-    assert!(!app.tool("a", "create_skill", skill).await.1);
-    assert!(app.tool("a", "search_skills", json!({"query": "test skill"})).await.0.contains("a-test-skill"));
-    assert!(!app.tool("a", "remove_skill", json!({"id": "a-test-skill"})).await.1);
+    assert!(!app.tool("create_skill", skill).await.1);
+    assert!(app.tool("search_skills", json!({"query": "test skill"})).await.0.contains("a-test-skill"));
+    assert!(!app.tool("remove_skill", json!({"id": "a-test-skill"})).await.1);
 
-    let (answer, failed) = app.tool("a", "file_structure", json!({"paths": ["pay.rs"]})).await;
+    let (answer, failed) = app.tool("file_structure", json!({"paths": ["pay.rs"]})).await;
     assert!(!failed && answer.contains("pay_invoice"), "{answer}");
-    let (answer, failed) = app.tool("b", "file_structure", json!({"paths": ["pay.rs"]})).await;
-    assert!(failed && answer.contains("projectRoot of 'b'"), "{answer}");
 
     // The structure is in the project database, and a copy of the graph leaves it out.
     assert!(app.folder.join("a.sqlite").is_file() && !app.folder.join("files/.whogilty").exists());
@@ -148,11 +144,20 @@ async fn mcp_tools_reach_the_backend_of_their_project() {
         conn.query_row(tables, [], |r| r.get::<_, i64>(0)).unwrap()
     };
     assert!(count("a.sqlite") > 0);
-    let request = Request::get("/api/graph/snapshot?project=a").body(Body::empty()).unwrap();
+    let request = Request::get("/api/graph/snapshot").body(Body::empty()).unwrap();
     let response = app.router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), 200);
     let copy = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(!copy.windows(11).any(|w| w == b"pay_invoice"));
     std::fs::write(app.folder.join("copy.sqlite"), copy).unwrap();
     assert_eq!(count("copy.sqlite"), 0);
+}
+
+#[tokio::test]
+async fn without_a_root_only_the_structure_is_missing() {
+    let app = app_with("no-root", "");
+    let (answer, failed) = app.tool("file_structure", json!({"paths": ["pay.rs"]})).await;
+    assert!(failed && answer.contains("projectRoot of 'a'"), "{answer}");
+    let (answer, failed) = app.tool("list_tasks", json!({})).await;
+    assert!(!failed, "{answer}");
 }

@@ -4,7 +4,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::app::{app, call, call_as, create_at, download, file_names, App, TempDir, COMMIT, OTHER_PROJECT, PROJECT};
+use common::app::{app, call, create_at, download, file_names, App, TempDir, COMMIT, PROJECT};
 use common::WordEmbedder;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -196,9 +196,7 @@ async fn bad_proposals_are_refused() {
     for (method, action) in [("PUT", "proposal"), ("GET", "proposal"), ("POST", "approve"), ("POST", "reject")] {
         let body = (method != "GET").then(|| proposal(removal(&scene)));
         let uri = format!("/api/evaluation/unknown/{action}");
-        assert_eq!(call(&scene.app, method, &uri, body.clone()).await.0, StatusCode::NOT_FOUND, "{uri}");
-        let uri = format!("/api/evaluation/{}/{action}", scene.id);
-        assert_eq!(call_as(&scene.app, OTHER_PROJECT, method, &uri, body).await.0, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(call(&scene.app, method, &uri, body).await.0, StatusCode::NOT_FOUND, "{uri}");
     }
 
     // Nothing to decide yet, and nothing to save once it is in review.
@@ -324,7 +322,7 @@ async fn a_rejection_keeps_the_graph_and_the_reason() {
 async fn a_proposal_is_not_in_snapshots_and_is_deleted_with_its_task() {
     let scene = Scene::in_review(removal).await;
     let task = create_at(&scene.app, "progress").await;
-    let (_, file) = download(&scene.app, PROJECT, &task).await;
+    let (_, file) = download(&scene.app, &task).await;
     assert!(!file.windows(8).any(|w| w == b"a reason"));
     let uri = format!("/api/task/{}", scene.task);
     assert_eq!(call(&scene.app, "DELETE", &uri, None).await.0, StatusCode::NO_CONTENT);

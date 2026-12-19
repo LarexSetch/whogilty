@@ -104,7 +104,7 @@ async fn serve(root: PathBuf) {
             let config: Value = serde_yaml::from_str(&config).unwrap();
             let threshold = config["similarityThreshold"].as_f64().unwrap() as f32;
             let project = Arc::new(Project::open("copy", &data.join("graph.sqlite")).unwrap());
-            let state = AppState::new(vec![project], Arc::new(WordEmbedder), threshold);
+            let state = AppState::new(project, Arc::new(WordEmbedder), threshold);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let temp = root.join("address.tmp");
             std::fs::write(&temp, listener.local_addr().unwrap().to_string()).unwrap();
@@ -171,7 +171,7 @@ impl World {
         }
         script(&dir.0.join("docker"), DOCKER);
         let project = Arc::new(Project::open("real", &dir.0.join("real.sqlite")).unwrap());
-        let state = AppState::new(vec![project], Arc::new(WordEmbedder), 0.1);
+        let state = AppState::new(project, Arc::new(WordEmbedder), 0.1);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address: SocketAddr = listener.local_addr().unwrap();
         std::fs::write(dir.0.join("address"), address.to_string()).unwrap();
@@ -192,7 +192,7 @@ impl World {
     /// The config as text, with more lines for the project.
     pub fn config(&self, more: &str) -> String {
         format!(
-            "workDir: ./runs\ngateway: ./docker\nmodels: [{{kind: embedding, host: 'http://model', name: e5}}]\nprojects:\n  - name: test\n    apiUrl: {}/\n    projectName: real\n    \
+            "workDir: ./runs\ngateway: ./docker\nmodels: [{{kind: embedding, host: 'http://model', name: e5}}]\nprojects:\n  - name: test\n    apiUrl: {}/\n    \
              repo: ./repo\n    agent: claude\n    instructions: {{default: ./default.md, whogilty: ./whogilty.md}}\n{more}",
             self.url
         )

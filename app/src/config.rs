@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
-use whogilty_backend::config::{Config as BackendConfig, ProjectConfig, DEFAULT_SIMILARITY_THRESHOLD};
+use whogilty_backend::config::{Config as BackendConfig, DEFAULT_SIMILARITY_THRESHOLD};
 use whogilty_mcp::config::{
     model_url, EmbeddingConfig, Endpoint, StructureConfig, SummaryConfig, MODEL_TIMEOUT, SUMMARY_MAX_LENGTH,
 };
@@ -20,8 +20,7 @@ pub struct Config {
     pub backend: BackendConfig,
     /// For the graph. The structure of files uses the same model.
     pub embedding: EmbeddingConfig,
-    /// One for every entry of `backend.config`, in the same order.
-    pub structures: Vec<Result<StructureConfig, String>>,
+    pub structure: Result<StructureConfig, String>,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +30,7 @@ struct File {
     similarity_threshold: Option<f32>,
     task_tools: Option<bool>,
     models: Option<Vec<Model>>,
+    /// Exactly one entry: the application works with one project.
     config: Vec<Entry>,
 }
 
@@ -95,25 +95,24 @@ impl Config {
         let embedding = EmbeddingConfig::new(embedding);
         let summary = endpoint(&models, Kind::Summary)?.map(SummaryConfig::new);
 
-        let mut structures = Vec::new();
-        let mut projects = Vec::new();
-        for entry in file.config {
-            let database = std::path::absolute(base.join(entry.database))?;
-            let root = project_root(entry.project_root.map(|root| base.join(root)), &entry.project_name);
-            structures.push(root.map(|root| StructureConfig {
-                root,
-                // The same file: one database is one project.
-                database: Some(database.clone()),
-                summary_max_length: SUMMARY_MAX_LENGTH,
-                model_timeout: MODEL_TIMEOUT,
-                summary: summary.clone(),
-                embedding: Some(embedding.clone()),
-            }));
-            projects.push(ProjectConfig { database, project_name: entry.project_name });
-        }
+        let count = file.config.len();
+        let [entry] = <[Entry; 1]>::try_from(file.config)
+            .map_err(|_| anyhow!("config must have exactly one entry, the project, but it has {count}"))?;
+        let database = std::path::absolute(base.join(entry.database))?;
+        let root = project_root(entry.project_root.map(|root| base.join(root)), &entry.project_name);
+        let structure = root.map(|root| StructureConfig {
+            root,
+            // The same file: one database is one project.
+            database: Some(database.clone()),
+            summary_max_length: SUMMARY_MAX_LENGTH,
+            model_timeout: MODEL_TIMEOUT,
+            summary,
+            embedding: Some(embedding.clone()),
+        });
         let backend = BackendConfig {
             similarity_threshold: file.similarity_threshold.unwrap_or(DEFAULT_SIMILARITY_THRESHOLD),
-            config: projects,
+            database,
+            project_name: entry.project_name,
         };
         backend.validate()?;
         Ok(Self {
@@ -121,7 +120,7 @@ impl Config {
             task_tools: file.task_tools.unwrap_or(true),
             backend,
             embedding,
-            structures,
+            structure,
         })
     }
 }
@@ -180,9 +179,9 @@ mod tests {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!((config.host.as_str(), config.task_tools), ("127.0.0.1:2033", true));
         assert_eq!(config.backend.similarity_threshold, DEFAULT_SIMILARITY_THRESHOLD);
-        assert_eq!(config.backend.config[0].database, base.join("a.sqlite"));
+        assert_eq!(config.backend.database, base.join("a.sqlite"));
         assert_eq!((config.embedding.endpoint.url.as_str(), config.embedding.max_input), ("http://localhost:1/v1", 1500));
-        let structure = config.structures[0].as_ref().unwrap();
+        let structure = config.structure.as_ref().unwrap();
         assert_eq!((&structure.root, &structure.database), (&base.to_owned(), &Some(base.join("a.sqlite"))));
         assert!(structure.summary.is_none() && structure.embedding.is_some());
     }
@@ -198,7 +197,7 @@ mod tests {
         let config = models(&format!("{summary}, {embedding}")).unwrap();
         let values = |e: &Endpoint| (e.url.clone(), e.model.clone(), e.key.clone());
         assert_eq!(values(&config.embedding.endpoint), ("http://a/v1".into(), "e5".into(), None));
-        let summary_model = config.structures[0].as_ref().unwrap().summary.as_ref().unwrap();
+        let summary_model = config.structure.as_ref().unwrap().summary.as_ref().unwrap();
         assert_eq!(values(&summary_model.endpoint), ("https://b/v1".into(), "chat".into(), Some("secret".into())));
 
         assert!(problem(models(summary)).contains("no entry of the kind embedding"));
@@ -210,21 +209,21 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_root_is_only_a_problem_of_the_project() {
-        let config = with(&[entry("a.sqlite", "a", ""), entry("b.sqlite", "b", ", projectRoot: /no/such")]);
-        let config = config.unwrap();
-        for structure in config.structures {
-            assert!(structure.unwrap_err().contains("projectRoot"));
+    fn a_missing_root_is_only_a_problem_of_the_structure() {
+        for more in ["", ", projectRoot: /no/such"] {
+            let config = with(&[entry("a.sqlite", "a", more)]).unwrap();
+            assert!(config.structure.unwrap_err().contains("projectRoot"));
         }
     }
 
     #[test]
-    fn names_and_databases_are_unique() {
+    fn there_is_exactly_one_project() {
         let entry = |database, name| entry(database, name, "");
-        assert!(with(&[entry("a.sqlite", "a"), entry("b.sqlite", "b")]).is_ok());
-        assert!(problem(with(&[entry("a.sqlite", "a"), entry("b.sqlite", "a")])).contains("projectName 'a'"));
-        assert!(problem(with(&[entry("a.sqlite", "a"), entry("./a.sqlite", "b")])).contains("database is already"));
-        assert!(problem(with(&[])).contains("config"));
+        assert!(with(&[entry("a.sqlite", "a")]).is_ok());
+        let two = problem(with(&[entry("a.sqlite", "a"), entry("b.sqlite", "b")]));
+        assert!(two.contains("exactly one entry") && two.contains("has 2"), "{two}");
+        assert!(problem(parse(&format!("{MODELS}config: []"))).contains("exactly one entry"));
+        assert!(problem(with(&[entry("a.sqlite", "' '")])).contains("projectName is empty"));
     }
 
     #[test]

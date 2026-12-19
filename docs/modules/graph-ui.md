@@ -4,7 +4,7 @@ Part of the [specification](../specs.md).
 
 ## Graph UI Requirements
 
-* Implements rendering of the graphical interface. A list in the header selects the project; the choice is saved in the browser. Changing it asks before unsaved text is lost
+* Implements rendering of the graphical interface.
 * UI is editable: it may change data through the Backend API
 * One button per page in the top right corner: Graph, Skills and Tasks. The button of the current page is marked
 * Graph page: displays the graph of relations between elements while attempting to arrange all objects with minimal crossings. Skills are not shown here. The unit hierarchy is drawn as lines `Unit -involve-> Child unit` (no nested blocks), and the details of a unit list its parent and child units

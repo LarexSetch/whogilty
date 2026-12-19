@@ -3,8 +3,8 @@
 
 The backend validates every write and computes the search vectors, so it must be running:
 
-    python3 scripts/seed_domain.py --project project-a --dry-run
-    python3 scripts/seed_domain.py --project project-a
+    python3 scripts/seed_domain.py --dry-run
+    python3 scripts/seed_domain.py
 
 Environment:
     API_URL    base URL of whogilty (default http://localhost:2033)
@@ -19,7 +19,6 @@ import json
 import os
 import sys
 import urllib.error
-import urllib.parse
 import urllib.request
 
 # --- Nodes: name -> description, or name -> (owner, description). Names are unique across all kinds. ---
@@ -100,7 +99,7 @@ GLOSSARY = {
     ),
     "Similarity Threshold": (
         "Knowledge Retrieval",
-        "Minimum cosine similarity of a search hit. One value for all projects, 0.35 by default.",
+        "Minimum cosine similarity of a search hit. 0.35 by default.",
     ),
     "Source String": (
         "Knowledge Retrieval",
@@ -431,13 +430,12 @@ class SeedError(Exception):
 
 
 class Api:
-    def __init__(self, url, project):
+    def __init__(self, url):
         self.url = url.rstrip("/")
-        self.query = urllib.parse.urlencode({"project": project})
 
     def call(self, method, path, body=None):
         request = urllib.request.Request(
-            f"{self.url}{path}?{self.query}",
+            f"{self.url}{path}",
             method=method,
             data=None if body is None else json.dumps(body).encode(),
             headers={"Content-Type": "application/json"},
@@ -474,7 +472,7 @@ def all_relations():
     return relations
 
 
-def seed(api, project, dry_run):
+def seed(api, dry_run):
     code = api.call("GET", "/api/graph")
     domain = api.call("GET", "/api/domain/graph")
 
@@ -546,18 +544,17 @@ def seed(api, project, dry_run):
     for target in skipped:
         print(f"! not in the responsibility graph, links skipped: {target}")
     verb = "would create" if dry_run else "created"
-    print(f"{project}: {verb} {created} nodes, {related} relations, {len(ops)} code links")
+    print(f"{verb} {created} nodes, {related} relations, {len(ops)} code links")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Add the domain graph of whogilty to a project (see the file header).")
-    parser.add_argument("--project", default="project-a", help="projectName in data/config.yaml (default project-a)")
     parser.add_argument("--dry-run", action="store_true", help="show what would be created, write nothing")
     args = parser.parse_args()
 
-    api = Api(os.environ.get("API_URL", "").strip() or "http://localhost:2033", args.project)
+    api = Api(os.environ.get("API_URL", "").strip() or "http://localhost:2033")
     try:
-        seed(api, args.project, args.dry_run)
+        seed(api, args.dry_run)
     except SeedError as e:
         sys.exit(f"error: {e}")
 

@@ -143,7 +143,7 @@ impl Replay {
             writeln!(
                 out,
                 "Suggestion: similarityThreshold {threshold} finds {} used and {} useless of {} items, now {}, {} and {}. \
-                 It belongs to all projects of the backend.",
+                 It belongs to the config of the backend.",
                 then.used, then.noise, then.items, now.used, now.noise, now.items
             )?;
         }

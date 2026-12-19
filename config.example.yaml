@@ -1,7 +1,7 @@
-# The configuration of whogilty: server, models and databases. Relative paths start at the folder of this file.
+# The configuration of whogilty: server, models and the project. Relative paths start at the folder of this file.
 
 # Address and port of the application. 127.0.0.1 = only this computer, 0.0.0.0 = every network interface.
-# There is NO authentication: everyone who can reach the address can read and change all projects.
+# There is NO authentication: everyone who can reach the address can read and change the project.
 # The environment variable APP_HOST replaces it. Default 127.0.0.1:2033.
 appHost: "127.0.0.1:2033"
 
@@ -30,7 +30,8 @@ models:
   #   token: ""
   #   name: "qwen2.5-coder:7b"
 
-# The projects. Requests select one with ?project=<projectName>, which may be left out if there is only one.
+# The project: exactly one entry. For another project run another whogilty, with its own config and port.
+# projectName is only a label, for the logs.
 config:
   - projectName: "project-a"
     # Everything of the project: graph, skills, tasks, evaluations and the structure of its files.

@@ -21,25 +21,21 @@ use whogilty_mcp::structure::Structure;
 use crate::config::Config;
 use crate::ui;
 
-/// Opens the databases of all projects.
+/// Opens the database of the project.
 pub fn router(config: Config, embedder: Arc<dyn Embedder>) -> Result<Router> {
     let backend = api::router(AppState::open(&config.backend, embedder)?);
-    let mut accesses = Vec::new();
-    for (project, structure) in config.backend.config.iter().zip(config.structures) {
-        let root = structure.as_ref().map(|s| s.root.clone()).map_err(String::clone);
-        if let Err(problem) = &root {
-            warn!("file_structure, search_structure and start commits are not available: {problem}");
-        }
-        accesses.push(Access {
-            project: project.project_name.clone(),
-            backend: Backend::local(backend.clone(), project.project_name.clone()),
-            structure: Structure::new(structure),
-            tasks: config.task_tools.then(|| Arc::new(Repository::new(root))),
-        });
+    let root = config.structure.as_ref().map(|s| s.root.clone()).map_err(String::clone);
+    if let Err(problem) = &root {
+        warn!("file_structure, search_structure and start commits are not available: {problem}");
     }
+    let access = Access {
+        backend: Backend::local(backend.clone()),
+        structure: Structure::new(config.structure),
+        tasks: config.task_tools.then(|| Arc::new(Repository::new(root))),
+    };
     let unknown = || async { (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown endpoint" }))) };
     Ok(backend.route("/api/{*path}", any(unknown))
-        .merge(http::router(accesses))
+        .merge(http::router(access))
         .merge(ui::router())
         .layer(middleware::from_fn(check_origin)))
 }

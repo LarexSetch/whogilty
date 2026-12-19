@@ -37,7 +37,6 @@ pollSeconds: int           # default 10
 projects:
   - name: string           # unique
     apiUrl: string
-    projectName: string    # in the config of whogilty; default: name
     repo: string           # root of the git repository
     agent: claude|opencode # used if the evaluation names none
     model: string|null     # null: default of the agent; OpenCode: provider/model
@@ -254,7 +253,7 @@ With at least 3 tasks, and if nothing is lost, the searches are also repeated on
 * at least 3 and at least a fifth of the `irrelevant` and `confusing` items are gone, or
 * more `used` items are found, without more of those and with at most a fifth more items in total.
 
-Nothing is changed by itself, because the threshold belongs to all projects of the backend. Without a clearly better one `suggestion` is `null`.
+Nothing is changed by itself, because the threshold is a setting of the backend. Without a clearly better one `suggestion` is `null`.
 
 `confidence` is `normal`, `weak` with fewer than 3 tasks, or `not_checked` without any; then no backend is started and the ops are not tried. Only `lost` refuses a change. The exit code is 0 if the change is not refused.
 

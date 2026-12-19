@@ -218,7 +218,7 @@ function replayElements(replay: ReplayResult | null): HTMLElement[] {
   if (replay.suggestion) {
     const threshold = replay.suggestion.threshold;
     parts.push(
-      element("p", `Suggestion: similarityThreshold ${threshold}. It belongs to all projects and is not changed here.`, "muted"),
+      element("p", `Suggestion: similarityThreshold ${threshold}. It is a setting of the server and is not changed here.`, "muted"),
     );
   }
   return parts;

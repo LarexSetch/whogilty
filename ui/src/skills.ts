@@ -26,7 +26,6 @@ export class SkillsView {
   private saved: Skill | null = null;
 
   constructor(
-    private readonly project: () => string | null,
     private readonly onError: (error: unknown) => void,
   ) {
     $<HTMLButtonElement>("skill-add").addEventListener("click", () => this.startNew());
@@ -41,27 +40,16 @@ export class SkillsView {
 
   /** Reloads the list, keeping the current selection when it still exists. */
   async load(): Promise<void> {
-    const project = this.project();
-    if (!project) return;
     try {
-      const skills = await listSkills(project);
-      if (project !== this.project()) return;
-      this.skills = skills;
+      this.skills = await listSkills();
     } catch (error) {
-      if (project === this.project()) this.onError(error);
+      this.onError(error);
       return;
     }
     this.renderList();
     if (this.selected !== null && !this.skills.some((s) => s.id === this.selected)) {
       this.closeForm();
     }
-  }
-
-  /** Forgets everything of the current project. */
-  reset(): void {
-    this.skills = [];
-    this.renderList();
-    this.closeForm();
   }
 
   get count(): number {
@@ -103,12 +91,8 @@ export class SkillsView {
 
   private async select(id: string): Promise<void> {
     if (id === this.selected || !this.confirmDiscard()) return;
-    const project = this.project();
-    if (!project) return;
     try {
-      const skill = await getSkill(project, id);
-      if (project !== this.project()) return;
-      this.openForm(skill, false);
+      this.openForm(await getSkill(id), false);
     } catch (error) {
       this.onError(error);
     }
@@ -167,15 +151,13 @@ export class SkillsView {
     return now.id !== before.id || now.description !== before.description || now.explanation !== before.explanation;
   }
 
-  confirmDiscard(): boolean {
+  private confirmDiscard(): boolean {
     return !this.isDirty() || window.confirm("Discard unsaved changes?");
   }
 
   private async save(): Promise<void> {
     this.updateValidity();
     if (this.saveButton.disabled) return;
-    const project = this.project();
-    if (!project) return;
     const skill = this.current();
     const isNew = this.selected === null;
     if (isNew && this.skills.some((s) => s.id === skill.id)) {
@@ -184,7 +166,7 @@ export class SkillsView {
     }
     this.saveButton.disabled = true;
     try {
-      await putSkill(project, skill);
+      await putSkill(skill);
     } catch (error) {
       if (error instanceof ApiError && (error.status === 400 || error.status === 422)) {
         this.setMessage(error.message, true);
@@ -202,10 +184,8 @@ export class SkillsView {
 
   private async remove(id: string): Promise<void> {
     if (!window.confirm(`Delete skill "${id}" and all its links?`)) return;
-    const project = this.project();
-    if (!project) return;
     try {
-      await deleteSkill(project, id);
+      await deleteSkill(id);
     } catch (error) {
       this.onError(error);
       return;

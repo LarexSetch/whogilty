@@ -220,10 +220,9 @@ export class ApiError extends Error {
   }
 }
 
-/** Sends one request about a project. Returns the parsed JSON body, or undefined for 204. */
-async function request<T>(project: string | null, method: string, path: string, body?: unknown): Promise<T> {
-  const query = project === null ? "" : `?project=${encodeURIComponent(project)}`;
-  const response = await fetch(`${path}${query}`, {
+/** Sends one request. Returns the parsed JSON body, or undefined for 204. */
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await fetch(path, {
     method,
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -244,106 +243,101 @@ async function request<T>(project: string | null, method: string, path: string, 
 
 const skillPath = (id: string) => `/api/skill/${encodeURIComponent(id)}`;
 
-/** The names of all configured projects. */
-export async function listProjects(): Promise<string[]> {
-  return (await request<{ items: string[] }>(null, "GET", "/api/project")).items;
-}
-
-export function fetchGraph(project: string): Promise<Graph> {
-  return request<Graph>(project, "GET", "/api/graph");
+export function fetchGraph(): Promise<Graph> {
+  return request<Graph>("GET", "/api/graph");
 }
 
 /** All skills of the project, sorted by id. */
-export async function listSkills(project: string): Promise<SkillRef[]> {
-  return (await request<{ items: SkillRef[] }>(project, "GET", "/api/skill")).items;
+export async function listSkills(): Promise<SkillRef[]> {
+  return (await request<{ items: SkillRef[] }>("GET", "/api/skill")).items;
 }
 
-export function getSkill(project: string, id: string): Promise<Skill> {
-  return request<Skill>(project, "GET", skillPath(id));
+export function getSkill(id: string): Promise<Skill> {
+  return request<Skill>("GET", skillPath(id));
 }
 
 /** Creates the skill or replaces its description and explanation (204). */
-export function putSkill(project: string, skill: Skill): Promise<void> {
-  return request<void>(project, "PUT", skillPath(skill.id), {
+export function putSkill(skill: Skill): Promise<void> {
+  return request<void>("PUT", skillPath(skill.id), {
     description: skill.description,
     explanation: skill.explanation,
   });
 }
 
 /** Removes the skill with its links; an unknown id also succeeds (204). */
-export function deleteSkill(project: string, id: string): Promise<void> {
-  return request<void>(project, "DELETE", skillPath(id));
+export function deleteSkill(id: string): Promise<void> {
+  return request<void>("DELETE", skillPath(id));
 }
 
 const taskPath = (id: string) => `/api/task/${encodeURIComponent(id)}`;
 
 /** All tasks of the project, newest first. */
-export async function listTasks(project: string): Promise<TaskRef[]> {
-  return (await request<{ items: TaskRef[] }>(project, "GET", "/api/task")).items;
+export async function listTasks(): Promise<TaskRef[]> {
+  return (await request<{ items: TaskRef[] }>("GET", "/api/task")).items;
 }
 
-export function getTask(project: string, id: string): Promise<Task> {
-  return request<Task>(project, "GET", taskPath(id));
+export function getTask(id: string): Promise<Task> {
+  return request<Task>("GET", taskPath(id));
 }
 
 /** Returns the id of the new task. */
-export async function createTask(project: string, title: string, description: string): Promise<string> {
-  return (await request<{ id: string }>(project, "POST", "/api/task", { title, description })).id;
+export async function createTask(title: string, description: string): Promise<string> {
+  return (await request<{ id: string }>("POST", "/api/task", { title, description })).id;
 }
 
-export function updateTask(project: string, id: string, title: string, description: string): Promise<void> {
-  return request<void>(project, "PUT", taskPath(id), { title, description });
+export function updateTask(id: string, title: string, description: string): Promise<void> {
+  return request<void>("PUT", taskPath(id), { title, description });
 }
 
 /** `commit` is the start commit, only allowed with the status "progress". */
-export function setTaskStatus(project: string, id: string, status: TaskStatus, commit?: string): Promise<void> {
-  return request<void>(project, "POST", `${taskPath(id)}/status`, { status, commit });
+export function setTaskStatus(id: string, status: TaskStatus, commit?: string): Promise<void> {
+  return request<void>("POST", `${taskPath(id)}/status`, { status, commit });
 }
 
-export function setTaskCommit(project: string, id: string, commit: string): Promise<void> {
-  return request<void>(project, "PUT", `${taskPath(id)}/commit`, { commit });
+export function setTaskCommit(id: string, commit: string): Promise<void> {
+  return request<void>("PUT", `${taskPath(id)}/commit`, { commit });
 }
 
 /** Removes the task with its snapshot; an unknown id also succeeds (204). */
-export function deleteTask(project: string, id: string): Promise<void> {
-  return request<void>(project, "DELETE", taskPath(id));
+export function deleteTask(id: string): Promise<void> {
+  return request<void>("DELETE", taskPath(id));
 }
 
 const evaluationPath = (id: string) => `/api/evaluation/${encodeURIComponent(id)}`;
 
 /** The evaluations of a task, newest first, without runs. */
-export async function listEvaluations(project: string, taskId: string): Promise<Evaluation[]> {
-  return (await request<{ items: Evaluation[] }>(project, "GET", `${taskPath(taskId)}/evaluation`)).items;
+export async function listEvaluations(taskId: string): Promise<Evaluation[]> {
+  return (await request<{ items: Evaluation[] }>("GET", `${taskPath(taskId)}/evaluation`)).items;
 }
 
 /** Queues an evaluation for the runner; 409 if one is open, 422 if the task cannot be evaluated. */
-export function createEvaluation(project: string, taskId: string, agent: EvaluationAgent): Promise<{ id: string }> {
-  return request<{ id: string }>(project, "POST", `${taskPath(taskId)}/evaluation`, { agent });
+export function createEvaluation(taskId: string, agent: EvaluationAgent): Promise<{ id: string }> {
+  return request<{ id: string }>("POST", `${taskPath(taskId)}/evaluation`, { agent });
 }
 
 /** With its runs, but without their calls. */
-export function getEvaluation(project: string, id: string): Promise<EvaluationView> {
-  return request<EvaluationView>(project, "GET", evaluationPath(id));
+export function getEvaluation(id: string): Promise<EvaluationView> {
+  return request<EvaluationView>("GET", evaluationPath(id));
 }
 
-export function getRun(project: string, id: string, runId: string): Promise<EvaluationRun & { calls: ToolCall[] }> {
-  return request(project, "GET", `${evaluationPath(id)}/run/${encodeURIComponent(runId)}`);
+export function getRun(id: string, runId: string): Promise<EvaluationRun & { calls: ToolCall[] }> {
+  return request("GET", `${evaluationPath(id)}/run/${encodeURIComponent(runId)}`);
 }
 
-export function cancelEvaluation(project: string, id: string): Promise<void> {
-  return request<void>(project, "POST", `${evaluationPath(id)}/cancel`);
+export function cancelEvaluation(id: string): Promise<void> {
+  return request<void>("POST", `${evaluationPath(id)}/cancel`);
 }
 
 /** The proposed graph changes; 404 if there are none. */
-export function getProposal(project: string, id: string): Promise<Proposal> {
-  return request<Proposal>(project, "GET", `${evaluationPath(id)}/proposal`);
+export function getProposal(id: string): Promise<Proposal> {
+  return request<Proposal>("GET", `${evaluationPath(id)}/proposal`);
 }
 
 /** Applies all proposed changes to the real graph; 409 if the graph has changed or an op failed. */
-export function approveEvaluation(project: string, id: string): Promise<void> {
-  return request<void>(project, "POST", `${evaluationPath(id)}/approve`);
+export function approveEvaluation(id: string): Promise<void> {
+  return request<void>("POST", `${evaluationPath(id)}/approve`);
 }
 
-export function rejectEvaluation(project: string, id: string, reason: string): Promise<void> {
-  return request<void>(project, "POST", `${evaluationPath(id)}/reject`, { reason });
+export function rejectEvaluation(id: string, reason: string): Promise<void> {
+  return request<void>("POST", `${evaluationPath(id)}/reject`, { reason });
 }

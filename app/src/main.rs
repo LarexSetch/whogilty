@@ -23,7 +23,7 @@ const USAGE: &str = "\
 whogilty
 
   whogilty          serves the API (/api), the MCP server (/mcp) and the graph UI (/) on one address
-  whogilty reindex  computes all vectors of all projects again, needed after a change of the embedding model;
+  whogilty reindex  computes all vectors of the project again, needed after a change of the embedding model;
                     stop the server first
 
 Environment:
@@ -58,7 +58,7 @@ async fn run() -> anyhow::Result<()> {
     };
     let path = variable("CONFIG_PATH").unwrap_or_else(|| "./config.yaml".to_owned());
     let config = Config::load(Path::new(&path), variable("APP_HOST"))?;
-    let (host, projects) = (config.host.clone(), config.backend.config.len());
+    let host = config.host.clone();
     let model = Embedder::new(config.embedding.clone(), MODEL_TIMEOUT).map_err(|e| anyhow!(e))?;
     let embedder = ExternalEmbedder::new(model);
     if reindexes {
@@ -67,22 +67,20 @@ async fn run() -> anyhow::Result<()> {
     let router = server::router(config, Arc::new(embedder))?;
 
     let listener = tokio::net::TcpListener::bind(&host).await.with_context(|| format!("binding {host}"))?;
-    info!(address = %listener.local_addr()?, projects, "listening");
+    info!(address = %listener.local_addr()?, "listening");
     axum::serve(listener, router).with_graceful_shutdown(shutdown_signal()).await?;
     info!("stopped");
     Ok(())
 }
 
-/// One project after the other. A project keeps its old vectors if the model fails.
+/// The project keeps its old vectors if the model fails.
 fn reindex(config: &Config, embedder: &ExternalEmbedder) -> anyhow::Result<()> {
-    for entry in &config.backend.config {
-        let name = &entry.project_name;
-        info!(project = %name, "computing vectors");
-        let vectors = Project::open(name, &entry.database)?
-            .reindex(embedder)
-            .with_context(|| format!("project '{name}' keeps its old vectors"))?;
-        info!(project = %name, vectors, "done");
-    }
+    let name = &config.backend.project_name;
+    info!(project = %name, "computing vectors");
+    let vectors = Project::open(name, &config.backend.database)?
+        .reindex(embedder)
+        .with_context(|| format!("project '{name}' keeps its old vectors"))?;
+    info!(project = %name, vectors, "done");
     Ok(())
 }
 

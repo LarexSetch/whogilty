@@ -1,10 +1,9 @@
-//! HTTP API without authentication (`?project=` selects the project): graph, skill, task and evaluation endpoints.
+//! HTTP API of one project, without authentication: graph, skill, task and evaluation endpoints.
 
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, StatusCode};
-use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
@@ -27,48 +26,32 @@ use crate::task::{Status, Task, TaskError, TaskRef};
 const REPORT_LIMIT: usize = 10 * 1024 * 1024;
 
 pub struct AppState {
-    projects: Vec<Arc<Project>>,
+    project: Arc<Project>,
     embedder: Arc<dyn Embedder>,
     threshold: f32,
 }
 
 impl AppState {
-    /// Opens every configured database.
+    /// Opens the configured database.
     pub fn open(config: &Config, embedder: Arc<dyn Embedder>) -> anyhow::Result<Arc<Self>> {
-        let mut projects = Vec::new();
-        for entry in &config.config {
-            let project = Project::open(&entry.project_name, &entry.database)?;
-            info!(
-                project = %entry.project_name,
-                database = %entry.database.display(),
-                items = project.indexed_items()?,
-                "project opened"
-            );
-            projects.push(Arc::new(project));
-        }
-        Ok(Self::new(projects, embedder, config.similarity_threshold))
+        let project = Project::open(&config.project_name, &config.database)?;
+        info!(
+            project = %config.project_name,
+            database = %config.database.display(),
+            items = project.indexed_items()?,
+            "project opened"
+        );
+        Ok(Self::new(Arc::new(project), embedder, config.similarity_threshold))
     }
 
-    pub fn new(projects: Vec<Arc<Project>>, embedder: Arc<dyn Embedder>, threshold: f32) -> Arc<Self> {
-        Arc::new(Self { projects, embedder, threshold })
-    }
-
-    /// Without a name there must be only one project: a guess could change the wrong graph.
-    fn project(&self, name: Option<&str>) -> Result<Arc<Project>, ApiError> {
-        match (name, self.projects.as_slice()) {
-            (None, [project]) => Ok(project.clone()),
-            (None, _) => Err(ApiError::new(StatusCode::BAD_REQUEST, "several projects: add ?project=<name>")),
-            (Some(name), projects) => projects
-                .iter()
-                .find(|project| project.name == name)
-                .cloned()
-                .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("project '{name}' not found"))),
-        }
+    pub fn new(project: Arc<Project>, embedder: Arc<dyn Embedder>, threshold: f32) -> Arc<Self> {
+        Arc::new(Self { project, embedder, threshold })
     }
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
-    let api = Router::new()
+    Router::new()
+        .route("/health", get(|| async { "ok" }))
         .route("/api/contextualize", get(contextualize))
         .route("/api/expand/file", get(expand_files))
         .route("/api/mutate", post(mutate))
@@ -97,28 +80,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/evaluation/{id}/approve", post(approve_evaluation))
         .route("/api/evaluation/{id}/reject", post(reject_evaluation))
-        .route_layer(middleware::from_fn_with_state(state.clone(), select_project));
-    Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .route("/api/project", get(list_projects))
-        .merge(api)
+        .route_layer(Extension(state.project.clone()))
         .with_state(state)
-}
-
-/// Every endpoint of a project takes `?project=<name>`.
-async fn select_project(
-    State(state): State<Arc<AppState>>,
-    Query(params): Query<Vec<(String, String)>>,
-    mut req: Request,
-    next: Next,
-) -> Result<Response, ApiError> {
-    let name = params.iter().find(|(key, _)| key == "project").map(|(_, name)| name.as_str());
-    req.extensions_mut().insert(state.project(name)?);
-    Ok(next.run(req).await)
-}
-
-async fn list_projects(State(state): State<Arc<AppState>>) -> Json<Items<String>> {
-    Json(Items { items: state.projects.iter().map(|project| project.name.clone()).collect() })
 }
 
 #[derive(Serialize)]

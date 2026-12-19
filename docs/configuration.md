@@ -11,20 +11,20 @@ APP_HOST=127.0.0.1:2033   # optional, replaces appHost
 
 ```yaml
 appHost: string            # default 127.0.0.1:2033; 0.0.0.0 = every network interface
-similarityThreshold: float # default 0.35; minimum cosine similarity for contextualize and skill search hits, shared by all projects
+similarityThreshold: float # default 0.35; minimum cosine similarity for contextualize and skill search hits
 taskTools: bool            # default true; with false the task tools are neither listed nor callable
 models:                    # at most one of each kind
   - kind: embedding|summary   # embedding is required: for the graph and the structure of files
     host: string           # base URL of an OpenAI-compatible API
     token: string|null
     name: string           # of the model
-config:
-  - projectName: string             # unique
-    database: string                # unique; everything of the project, also the structure of its files
+config:                    # exactly one entry: the project
+  - projectName: string             # only a label, for the logs and the graph
+    database: string                # everything of the project, also the structure of its files
     projectRoot: string|null        # files of the project on the server
 ```
 
-A missing or wrong `projectRoot` disables only the structure tools and the start commit of that project. Every other problem stops the start.
+A missing or wrong `projectRoot` disables only the structure tools and the start commit. Every other problem stops the start.
 
 ## Example
 
@@ -40,13 +40,13 @@ config:
   - projectName: "project-a"
     database: "./project-a.sqlite"                # absolute, or relative to this config file
     projectRoot: "/projects/project-a"            # optional: the files of the project on the server
-  - projectName: "project-b"
-    database: "./project-b.sqlite"
 ```
 
-## Projects
+## Project
 
-`?project=<projectName>` selects the project, at `/api` and at `/mcp`. It may be left out if there is only one project.
+One whogilty works with one project, so requests do not name it. For another project run another whogilty with its own
+config, database and `appHost`. More than one entry in `config` stops the start.
+
 A database file is created on first start if it does not exist. Restart after changing the config.
 
 `file_structure`, `search_structure` and the start commit of a task read `projectRoot` on the computer
@@ -56,7 +56,7 @@ where whogilty runs. Without it only these return an error or a note. If the fil
 ## Access
 
 **There is no authentication.** whogilty is made for your own computer: everyone who can reach its address can read and
-change all projects. The default address is therefore `127.0.0.1`; use `0.0.0.0` only in a network you trust. Requests
+change the project. The default address is therefore `127.0.0.1`; use `0.0.0.0` only in a network you trust. Requests
 that a browser sends from other web sites are refused.
 
 ## Changing the Embedding Model

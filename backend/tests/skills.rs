@@ -197,7 +197,7 @@ fn reads_carry_own_skills_only() {
 }
 
 fn app(project: Project) -> axum::Router {
-    router(AppState::new(vec![Arc::new(project)], Arc::new(WordEmbedder), 0.1))
+    router(AppState::new(Arc::new(project), Arc::new(WordEmbedder), 0.1))
 }
 
 async fn call(app: &axum::Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {

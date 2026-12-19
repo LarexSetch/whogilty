@@ -104,7 +104,6 @@ export class EvaluationsView {
   private runRequest = 0;
 
   constructor(
-    private readonly project: () => string | null,
     /** Called with the newest evaluation of a task whenever it was loaded. */
     private readonly onLatest: (taskId: string, latest: EvaluationView) => void,
   ) {
@@ -135,17 +134,16 @@ export class EvaluationsView {
   }
 
   private async refresh(): Promise<void> {
-    const project = this.project();
     const task = this.task;
-    if (!project || !task || this.refreshing) return;
+    if (!task || this.refreshing) return;
     const session = this.session;
     this.refreshing = true;
     try {
-      const evaluations = await listEvaluations(project, task.id);
+      const evaluations = await listEvaluations(task.id);
       const newest = evaluations[0];
-      const latest = newest ? await getEvaluation(project, newest.id) : null;
+      const latest = newest ? await getEvaluation(newest.id) : null;
       const openedId = this.opened?.id;
-      const opened = !openedId || openedId === latest?.id ? latest : await getEvaluation(project, openedId);
+      const opened = !openedId || openedId === latest?.id ? latest : await getEvaluation(openedId);
       if (session !== this.session) return;
       this.evaluations = evaluations;
       this.loaded = true;
@@ -167,13 +165,13 @@ export class EvaluationsView {
     const task = this.task;
     if (!task || this.startButton.disabled) return;
     const agent = this.agentSelect.value as EvaluationAgent;
-    await this.act((project) => createEvaluation(project, task.id, agent), "Queued.");
+    await this.act(() => createEvaluation(task.id, agent), "Queued.");
   }
 
   private async cancel(): Promise<void> {
     const evaluation = this.opened;
     if (!evaluation || !window.confirm("Cancel this evaluation? What was already spent on it is lost.")) return;
-    await this.act((project) => cancelEvaluation(project, evaluation.id), "Canceled.");
+    await this.act(() => cancelEvaluation(evaluation.id), "Canceled.");
   }
 
   private async approve(): Promise<void> {
@@ -181,26 +179,25 @@ export class EvaluationsView {
     if (!opened || !proposal) return;
     const question = `Apply these changes to the real graph? ${countChanges(proposal)}. A backup of the database is saved before.`;
     if (!window.confirm(question)) return;
-    await this.act((project) => approveEvaluation(project, opened.id), "Approved: the graph is changed.");
+    await this.act(() => approveEvaluation(opened.id), "Approved: the graph is changed.");
   }
 
   private async reject(): Promise<void> {
     const evaluation = this.opened;
     const reason = evaluation && window.prompt("Reject these changes? The graph stays as it is. Reason (may stay empty):", "");
     if (!evaluation || reason === null) return;
-    await this.act((project) => rejectEvaluation(project, evaluation.id, reason), "Rejected.");
+    await this.act(() => rejectEvaluation(evaluation.id, reason), "Rejected.");
   }
 
   /** One change at a time, then the new state. */
-  private async act(action: (project: string) => Promise<unknown>, done: string): Promise<void> {
-    const project = this.project();
-    if (this.busy || !project) return;
+  private async act(action: () => Promise<unknown>, done: string): Promise<void> {
+    if (this.busy) return;
     const session = this.session;
     this.busy = true;
     this.setMessage("");
     this.renderPanel();
     try {
-      await action(project);
+      await action();
       if (session === this.session) this.setMessage(done);
     } catch (error) {
       if (session === this.session) this.fail(error);
@@ -276,11 +273,9 @@ export class EvaluationsView {
   }
 
   private async openReport(id: string): Promise<void> {
-    const project = this.project();
-    if (!project) return;
     const session = this.session;
     try {
-      const evaluation = await getEvaluation(project, id);
+      const evaluation = await getEvaluation(id);
       if (session !== this.session) return;
       this.closeReport();
       this.board.hidden = true;
@@ -353,12 +348,10 @@ export class EvaluationsView {
   }
 
   private async loadProposal(evaluation: EvaluationView): Promise<void> {
-    const project = this.project();
-    if (!project) return;
     const request = ++this.proposalRequest;
     this.proposalPanel.replaceChildren(element("p", "Loading the proposed changes…", "muted"));
     try {
-      const proposal = await getProposal(project, evaluation.id);
+      const proposal = await getProposal(evaluation.id);
       if (request !== this.proposalRequest) return;
       const first = evaluation.runs.find((run) => run.arm === "whogilty");
       const scores = { before: format(first?.score), after: format(lastRunB(evaluation.runs)?.score) };
@@ -372,15 +365,14 @@ export class EvaluationsView {
   }
 
   private async loadCalls(): Promise<void> {
-    const project = this.project();
     const evaluation = this.opened;
     const id = this.runSelect.value;
     const request = ++this.runRequest;
     this.openedCalls = null;
     this.renderCalls();
-    if (!project || !evaluation || !id) return;
+    if (!evaluation || !id) return;
     try {
-      const run = await getRun(project, evaluation.id, id);
+      const run = await getRun(evaluation.id, id);
       if (request !== this.runRequest) return;
       this.openedCalls = run.calls;
       this.renderCalls();

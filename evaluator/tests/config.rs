@@ -12,7 +12,7 @@ async fn relative_paths_and_defaults() {
     assert_eq!((config.work_dir, config.poll.as_secs()), (world.path("runs"), 10));
     let project = &config.projects[0];
     assert_eq!((project.api_url.as_str(), project.agent), (world.url.as_str(), AgentKind::Claude));
-    assert_eq!((project.name.as_str(), project.project_name.as_str()), ("test", "real"));
+    assert_eq!(project.name, "test");
     assert_eq!((project.limits.timeout_minutes, project.scoring.free_calls), (60, 3));
 }
 

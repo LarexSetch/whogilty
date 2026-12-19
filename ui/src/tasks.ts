@@ -53,15 +53,12 @@ export class TasksView {
   /** The task in the form as last loaded; null for a new task or when the form is closed. */
   private task: Task | null = null;
   private busy = false;
-  /** Changes with the project, so that late answers for another project are dropped. */
-  private session = 0;
 
   constructor(
-    private readonly project: () => string | null,
     /** Called with errors that do not belong to the form. */
     private readonly onError: (error: unknown) => void,
   ) {
-    this.evaluations = new EvaluationsView(project, (taskId, latest) => {
+    this.evaluations = new EvaluationsView((taskId, latest) => {
       const label = evaluationLabel(latest);
       if (this.labels.get(taskId) === label) return;
       this.labels.set(taskId, label);
@@ -83,30 +80,27 @@ export class TasksView {
 
   /** Reloads the board and the selected task. Unsaved text in the form is kept. */
   async load(): Promise<void> {
-    await this.run(async (project, isCurrent) => {
-      const tasks = await listTasks(project);
-      if (!isCurrent()) return;
+    await this.run(async () => {
+      const tasks = await listTasks();
       this.tasks = tasks;
       this.renderBoard();
-      void this.loadLabels(project, isCurrent);
+      void this.loadLabels();
       const selected = this.task;
       if (!selected || this.isDirty()) return;
       if (!tasks.some((t) => t.id === selected.id)) {
         this.closeForm();
         return;
       }
-      const task = await getTask(project, selected.id);
-      if (isCurrent()) this.openForm(task);
+      this.openForm(await getTask(selected.id));
     }, false);
   }
 
   /** Adds the last evaluation to the cards of finished tasks, one after the other: the board can be used meanwhile. */
-  private async loadLabels(project: string, isCurrent: () => boolean): Promise<void> {
+  private async loadLabels(): Promise<void> {
     for (const task of this.tasks.filter((t) => t.status === "done")) {
       try {
-        const newest = (await listEvaluations(project, task.id))[0];
-        const label = newest && evaluationLabel(await getEvaluation(project, newest.id));
-        if (!isCurrent()) return;
+        const newest = (await listEvaluations(task.id))[0];
+        const label = newest && evaluationLabel(await getEvaluation(newest.id));
         if (label && this.labels.get(task.id) !== label) {
           this.labels.set(task.id, label);
           this.renderBoard();
@@ -116,15 +110,6 @@ export class TasksView {
         return;
       }
     }
-  }
-
-  /** Forgets everything of the current project. */
-  reset(): void {
-    this.session++;
-    this.busy = false;
-    this.tasks = [];
-    this.labels.clear();
-    this.closeForm();
   }
 
   private renderBoard(): void {
@@ -171,9 +156,8 @@ export class TasksView {
 
   private async select(id: string): Promise<void> {
     if (this.busy || !this.confirmDiscard()) return;
-    await this.run(async (project, isCurrent) => {
-      const task = await getTask(project, id);
-      if (isCurrent()) this.openForm(task);
+    await this.run(async () => {
+      this.openForm(await getTask(id));
     }, false);
   }
 
@@ -256,7 +240,7 @@ export class TasksView {
     return !this.form.hidden && (this.isTextDirty() || this.isCommitDirty());
   }
 
-  confirmDiscard(): boolean {
+  private confirmDiscard(): boolean {
     return !this.isDirty() || window.confirm("Discard unsaved changes?");
   }
 
@@ -265,20 +249,20 @@ export class TasksView {
     const title = this.titleInput.value;
     const description = this.descriptionInput.value;
     const commit = this.commitInput.value;
-    await this.run(async (project, isCurrent) => {
+    await this.run(async () => {
       let id = this.task?.id;
-      if (id) await updateTask(project, id, title, description);
-      else id = await createTask(project, title, description);
-      await this.reopen(project, id, "Saved.", isCurrent, commit);
+      if (id) await updateTask(id, title, description);
+      else id = await createTask(title, description);
+      await this.reopen(id, "Saved.", commit);
     });
   }
 
   private async saveCommit(): Promise<void> {
     const id = this.task?.id;
     if (!id) return;
-    await this.run(async (project, isCurrent) => {
-      await setTaskCommit(project, id, this.commitInput.value.trim());
-      await this.reopen(project, id, "Start commit saved.", isCurrent);
+    await this.run(async () => {
+      await setTaskCommit(id, this.commitInput.value.trim());
+      await this.reopen(id, "Start commit saved.");
     });
   }
 
@@ -287,9 +271,9 @@ export class TasksView {
     const next = task && nextStatus(task.status);
     if (!next) return;
     const commit = next === "progress" ? this.commitInput.value.trim() : "";
-    await this.run(async (project, isCurrent) => {
-      await setTaskStatus(project, task.id, next, commit || undefined);
-      await this.reopen(project, task.id, `Moved to ${LABELS[next]}.`, isCurrent);
+    await this.run(async () => {
+      await setTaskStatus(task.id, next, commit || undefined);
+      await this.reopen(task.id, `Moved to ${LABELS[next]}.`);
     });
   }
 
@@ -297,56 +281,44 @@ export class TasksView {
     const task = this.task;
     if (!task) return;
     if (!window.confirm(`Delete task "${task.title}"? Its snapshot of the graph and its evaluations are deleted too.`)) return;
-    await this.run(async (project, isCurrent) => {
-      await deleteTask(project, task.id);
-      if (!isCurrent()) return;
+    await this.run(async () => {
+      await deleteTask(task.id);
       this.tasks = this.tasks.filter((t) => t.id !== task.id);
       this.closeForm();
     });
   }
 
   /** Shows the new state after a successful change. */
-  private async reopen(project: string, id: string, done: string, isCurrent: () => boolean, commit?: string): Promise<void> {
+  private async reopen(id: string, done: string, commit?: string): Promise<void> {
     let task: Task;
     let tasks: TaskRef[];
     try {
-      [task, tasks] = await Promise.all([getTask(project, id), listTasks(project)]);
+      [task, tasks] = await Promise.all([getTask(id), listTasks()]);
     } catch (error) {
-      if (!isCurrent()) return;
       // The change itself is saved: an open form would offer to send it again.
       this.closeForm();
       this.onError(new Error(`${done} Reloading failed, use Refresh: ${(error as Error).message}`));
       return;
     }
-    if (!isCurrent()) return;
     this.tasks = tasks;
     this.openForm(task, commit);
     this.setMessage(done);
   }
 
   /** Runs one request with the form locked. Errors of form actions are shown next to the form. */
-  private async run(
-    action: (project: string, isCurrent: () => boolean) => Promise<void>,
-    inForm = true,
-  ): Promise<void> {
-    const project = this.project();
-    if (this.busy || !project) return;
-    const session = this.session;
-    const isCurrent = () => session === this.session;
+  private async run(action: () => Promise<void>, inForm = true): Promise<void> {
+    if (this.busy) return;
     this.busy = true;
     if (inForm) this.setMessage("");
     this.updateControls();
     try {
-      await action(project, isCurrent);
+      await action();
     } catch (error) {
-      if (!isCurrent()) return;
       if (inForm) this.setMessage((error as Error).message, true);
       else this.onError(error);
     } finally {
-      if (isCurrent()) {
-        this.busy = false;
-        this.updateControls();
-      }
+      this.busy = false;
+      this.updateControls();
     }
   }
 

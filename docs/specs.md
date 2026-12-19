@@ -25,8 +25,6 @@ How vectors are computed for `Unit`, `File`, `Document` and `Skill` is defined i
 
 # Operations
 
-`?project=<projectName>` selects the project of a request, and `GET /api/project` lists the projects, see [modules/backend.md](modules/backend.md).
-
 | Operation | Endpoints | Defined in |
 |-----------|-----------|------------|
 | Retrieving context: find units by a description of the task | `GET /api/contextualize` | [api/contextualize.md](api/contextualize.md) |
@@ -59,10 +57,10 @@ One program, `whogilty`, with separate modules. It listens on one address and ro
 [MCP server], [Backend] --HTTP--> [External models: embeddings, descriptions (optional)]
 ```
 
-One database is one project: the graph, skills, tasks, evaluations and the structure of its files. One instance serves several projects, which requests select by name.
+One database is one project: the graph, skills, tasks, evaluations and the structure of its files. One instance serves one project, so requests do not name it.
 
 * Application (`app/`) - reads the configuration, creates the modules and their router. It is the only part that knows all modules
-* MCP Gateway - calls the Backend through its routes inside the process, with the project of the request. It also parses, stores and searches the structure of project files on its own ([file-structure.md](file-structure.md)); this never goes to the Backend. The same module is also a separate stdio program, `whogilty-mcp`, which runs next to the agent and calls the Backend over HTTP
+* MCP Gateway - calls the Backend through its routes inside the process. It also parses, stores and searches the structure of project files on its own ([file-structure.md](file-structure.md)); this never goes to the Backend. The same module is also a separate stdio program, `whogilty-mcp`, which runs next to the agent and calls the Backend over HTTP
 * Graph UI - TypeScript, built by the build of the application and kept inside the binary
 * Models - external, behind an OpenAI-compatible API. None is built in
 * Evaluation Runner - a separate program on the host next to the source, takes queued evaluations from the Backend and repeats their tasks in git worktrees, see [evaluation-runner.md](evaluation-runner.md). The Backend never starts anything

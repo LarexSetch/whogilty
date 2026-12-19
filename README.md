@@ -25,7 +25,7 @@ documents, and search in it by meaning. A browser UI shows the graph and edits s
 
 ## Build and run
 
-Create the configuration and set the embedding model, databases and project names in it:
+Create the configuration and set the embedding model, the database and the files of your project in it:
 
 ```bash
 mkdir -p data
@@ -49,20 +49,20 @@ CONFIG_PATH=data/config.yaml target/release/whogilty
 
 Check that it is up with `curl http://localhost:2033/health`, then open the UI at <http://localhost:2033/>.
 
-**There is no authentication:** everyone who can reach the address can read and change all projects. Keep it on your own
+**There is no authentication:** everyone who can reach the address can read and change the project. Keep it on your own
 computer or in a network you trust.
 
 ## Connect an agent
 
 ```bash
-claude mcp add --transport http whogilty "http://localhost:2033/mcp?project=project-a"
+claude mcp add --transport http whogilty http://localhost:2033/mcp
 ```
 
 Other clients, the stdio gateway and suggested instructions for the agent: [docs/connecting-agents.md](docs/connecting-agents.md).
 
 ## Documentation
 
-* [Configuration](docs/configuration.md): all settings, projects, privacy, change of the embedding model
+* [Configuration](docs/configuration.md): all settings, the project, privacy, change of the embedding model
 * [Connecting an AI agent](docs/connecting-agents.md)
 * [Deployment](docs/deployment.md): Docker, data and backups, upgrading
 * [Evaluation runner](docs/evaluation-runner.md): measures whether the graph helps

@@ -4,15 +4,13 @@ use std::time::Duration;
 
 pub struct Config {
     pub api_url: String,
-    /// `None`: the application has only one project.
-    pub project: Option<String>,
     pub timeout: Duration,
     /// Whether the task tools are offered.
     pub task_tools: bool,
 }
 
 impl Config {
-    /// Reads and checks API_URL, REQUEST_TIMEOUT and the optional PROJECT_NAME and TASK_TOOLS. Returns every problem found.
+    /// Reads and checks API_URL, REQUEST_TIMEOUT and the optional TASK_TOOLS. Returns every problem found.
     pub fn from_env() -> Result<Self, Vec<String>> {
         let get = variable;
         let mut problems = Vec::new();
@@ -43,7 +41,6 @@ impl Config {
         match (api_url, timeout) {
             (Some(api_url), Some(timeout)) if problems.is_empty() => Ok(Self {
                 api_url: api_url.trim_end_matches('/').to_owned(),
-                project: get("PROJECT_NAME"),
                 timeout,
                 task_tools,
             }),

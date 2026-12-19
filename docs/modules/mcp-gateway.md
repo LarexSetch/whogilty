@@ -6,7 +6,7 @@ Part of the [specification](../specs.md).
 
 * Thin adapter implementing interaction with the Backend API, written in Rust. For the responsibility graph it is stateless
 * Its only state is the structure of project files, kept in the tables `structure_*` of the project database, or by the stdio program in an SQLite database of its own, see [file-structure.md](../file-structure.md#database). A failure of this part never affects the other tools
-* Streamable HTTP at `/mcp`: every POST is one JSON-RPC message with a plain JSON answer, 202 for a notification. No sessions and no stream, so GET and DELETE are 405. `/mcp?project=<projectName>` selects the project, as for the Backend. 403 for an `Origin` of another host, 400 for an unknown `MCP-Protocol-Version`
+* Streamable HTTP at `/mcp`: every POST is one JSON-RPC message with a plain JSON answer, 202 for a notification. No sessions and no stream, so GET and DELETE are 405. 403 for an `Origin` of another host, 400 for an unknown `MCP-Protocol-Version`
 * Also stdio, as the program `whogilty-mcp` on the side of the agent; it logs strictly to stderr
 * Returns backend answers as compact JSON (no indentation) to save agent tokens
 
@@ -22,7 +22,6 @@ REQUEST_TIMEOUT=
 Optional:
 
 ```
-PROJECT_NAME=       # required if the application has several projects
 TASK_TOOLS=on|off   # default on; any other value is an error at launch
 ```
 

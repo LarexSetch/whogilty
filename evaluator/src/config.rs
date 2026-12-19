@@ -25,8 +25,6 @@ pub struct Project {
     pub name: String,
     /// Without a slash at the end.
     pub api_url: String,
-    /// In the config of the application.
-    pub project_name: String,
     pub repo: PathBuf,
     /// For evaluations that name no agent.
     pub agent: AgentKind,
@@ -133,7 +131,6 @@ struct RawProject {
     name: String,
     #[serde(default)]
     api_url: String,
-    project_name: Option<String>,
     #[serde(default)]
     repo: PathBuf,
     agent: Option<AgentKind>,
@@ -253,7 +250,6 @@ fn project(raw: RawProject, at: &str, base: &Path, problems: &mut Problems) -> P
     let penalty_is_valid = turn_penalty.is_finite() && turn_penalty >= 0.0;
     problems.check(penalty_is_valid, format!("{at}: scoring.turnPenalty must be >= 0"));
     Project {
-        project_name: raw.project_name.unwrap_or_else(|| raw.name.clone()),
         name: raw.name,
         api_url: raw.api_url.trim_end_matches('/').to_owned(),
         repo,
