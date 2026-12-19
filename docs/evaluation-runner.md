@@ -9,7 +9,7 @@ It needs git and Docker, and runs on Linux and macOS.
 ```
 whogilty-runner           asks all configured projects for work until it is stopped
 whogilty-runner --once    handles one queued evaluation and exits
-whogilty-runner --check   checks the config, git, Docker, the agents and the tokens without starting anything
+whogilty-runner --check   checks the config, git, Docker, the agents and the projects without starting anything
 whogilty-runner replay <project> <ops.json>   checks a graph change against finished evaluations, without an agent
 
 --fake-agent <program>    runs this program instead of the agent
@@ -19,18 +19,18 @@ If the agent of a configured project cannot be started, the runner claims nothin
 
 ## Configuration
 
-`RUNNER_CONFIG`, default `./runner.yaml`; example: [runner.example.yaml](../runner.example.yaml). The file holds tokens and is ignored by git. Relative paths start at the folder of the file. All problems with the values are reported at once.
+`RUNNER_CONFIG`, default `./runner.yaml`; example: [runner.example.yaml](../runner.example.yaml). The file can hold tokens of models and is ignored by git. Relative paths start at the folder of the file. All problems with the values are reported at once.
 
 ```yaml
 workDir: string            # outside of every repository
 backendImage: string       # default ghcr.io/larexsetch/whogilty:latest
 gateway: string            # the whogilty-mcp binary
-models: object            # as in the config of whogilty; apiUrl and embedding.model are required
+models: [object]          # as in the config of whogilty; an entry of the kind embedding is required
 pollSeconds: int           # default 10
 projects:
   - name: string           # unique
     apiUrl: string
-    apiToken: string
+    projectName: string    # in the config of whogilty; default: name
     repo: string           # root of the git repository
     agent: claude|opencode # used if the evaluation names none
     model: string|null     # null: default of the agent; OpenCode: provider/model
@@ -45,7 +45,7 @@ projects:
     scoring: {threshold: 0.50, turnPenalty: 0.05, freeCalls: 3}
 ```
 
-Commands come only from this file, never from the Backend: a project token must not be enough to run commands on the host. The Backend supplies ids, the start commit and the text of the task. Ids and commit are checked before they become a path or an argument.
+Commands come only from this file, never from the Backend: access to the Backend must not be enough to run commands on the host. The Backend supplies ids, the start commit and the text of the task. Ids and commit are checked before they become a path or an argument.
 
 `setup`, `test` and the agent get `env` and two more variables, `WHOGILTY_RUN_ID` and `WHOGILTY_ARM` (`default` or `whogilty`). `${WHOGILTY_RUN_ID}` and `${WHOGILTY_ARM}` are replaced in the values of `env`. A worktree isolates files, not services: a project with its own database must create a separate one for each run with them.
 
@@ -286,7 +286,7 @@ The runner never changes the real graph. It sends an accepted proposal with its 
 
 ## Isolated Graph
 
-Every run B, and every request to the Optimizer, starts from the snapshot of the task, in a container of `backendImage` with its own folder, a random token and a random port on `127.0.0.1`. It runs with the user id of the runner. The gateway gets the address, `PROJECT_ROOT` = the worktree, `TASK_TOOLS=off` and a structure database outside of the worktree. It has no description or embedding model, so `search_structure` is not available in a run.
+Every run B, and every request to the Optimizer, starts from the snapshot of the task, in a container of `backendImage` with its own folder and a random port on `127.0.0.1`. It runs with the user id of the runner. The gateway gets the address, `PROJECT_ROOT` = the worktree, `TASK_TOOLS=off` and a structure database outside of the worktree. It has no description or embedding model, so `search_structure` is not available in a run.
 
 The container uses the external models of `models`. They must be the same as in the real Backend, or the vectors of the snapshot do not match. `localhost` is the container itself there: a model server on the host is `http://host.docker.internal:<port>`.
 

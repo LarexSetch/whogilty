@@ -3,11 +3,11 @@
 //! all. Removing an element removes its vector through the delete triggers in `store`.
 
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 use crate::embed::{Embedder, Role};
 use crate::search::TargetType;
-use crate::store::encode_vector;
+use crate::store::{encode_vector, rows};
 
 /// An element to index, with exactly the fields that take part in its vector.
 #[derive(Debug, Clone, Copy)]
@@ -49,6 +49,28 @@ pub fn index(conn: &Connection, embedder: &dyn Embedder, source: Source<'_>) -> 
         params![target_type.label(), target_id, encode_vector(&vector)],
     )?;
     Ok(())
+}
+
+/// Computes every vector again, for example after a change of the model: all of them or, after an error, none.
+/// Nobody else can write to the database meanwhile. Returns their number.
+pub fn reindex(conn: &Connection, embedder: &dyn Embedder) -> Result<usize> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let texts = |sql: &str| rows(&tx, sql, [], |r| Ok([r.get::<_, String>(0)?, r.get(1)?, r.get(2)?]));
+    let units = texts("SELECT id, description, bound FROM units")?;
+    let files = texts("SELECT id, responsibility, bound FROM files")?;
+    let docs = texts("SELECT id, summary, '' FROM docs")?;
+    let skills = texts("SELECT id, description, '' FROM skills")?;
+    let units = units.iter().map(|[id, description, bound]| Source::Unit { id, description, bound });
+    let files = files.iter().map(|[id, responsibility, bound]| Source::File { id, responsibility, bound });
+    let docs = docs.iter().map(|[id, summary, _]| Source::Doc { id, summary });
+    let skills = skills.iter().map(|[id, description, _]| Source::Skill { id, description });
+    let mut count = 0;
+    for source in units.chain(files).chain(docs).chain(skills) {
+        index(&tx, embedder, source)?;
+        count += 1;
+    }
+    tx.commit()?;
+    Ok(count)
 }
 
 #[cfg(test)]

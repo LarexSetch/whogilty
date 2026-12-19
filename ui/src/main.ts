@@ -1,58 +1,37 @@
 import "./style.css";
 
-import { fetchGraph, UnauthorizedError } from "./api";
+import { fetchGraph, listProjects } from "./api";
 import { GraphView } from "./graph";
 import { SkillsView } from "./skills";
 import { TasksView } from "./tasks";
 
-const TOKEN_KEY = "whogilty.token";
+const PROJECT_KEY = "whogilty.project";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const loginForm = $<HTMLFormElement>("login");
-const tokenInput = $<HTMLInputElement>("token");
-const loginError = $<HTMLParagraphElement>("login-error");
 const view = $<HTMLDivElement>("view");
-const projectLabel = $<HTMLSpanElement>("project");
+const projectSelect = $<HTMLSelectElement>("project");
 const statusLabel = $<HTMLSpanElement>("status");
 const filterInput = $<HTMLInputElement>("filter");
 const refreshButton = $<HTMLButtonElement>("refresh");
-const logoutButton = $<HTMLButtonElement>("logout");
 const pageNav = $<HTMLElement>("pages");
 const pageButtons = [...pageNav.querySelectorAll<HTMLButtonElement>("button")];
 
 type Page = "graph" | "skills" | "tasks";
 const pages: Record<Page, HTMLElement> = { graph: $("graph-page"), skills: $("skills-page"), tasks: $("tasks-page") };
 let page: Page = "graph";
+let project: string | null = null;
 
 const graphView = new GraphView($("cy"), $("details"));
-const skillsView = new SkillsView(() => localStorage.getItem(TOKEN_KEY), handleError);
-const tasksView = new TasksView(() => localStorage.getItem(TOKEN_KEY), handleError);
+const skillsView = new SkillsView(() => project, handleError);
+const tasksView = new TasksView(() => project, handleError);
 
 function handleError(error: unknown): void {
-  if (error instanceof UnauthorizedError) {
-    localStorage.removeItem(TOKEN_KEY);
-    showLogin("The token was rejected. Enter a valid project token.");
-  } else {
-    statusLabel.textContent = `Error: ${(error as Error).message}`;
-  }
-}
-
-function showLogin(message = ""): void {
-  tasksView.reset();
-  view.hidden = true;
-  filterInput.hidden = refreshButton.hidden = logoutButton.hidden = pageNav.hidden = true;
-  projectLabel.textContent = "";
-  statusLabel.textContent = "";
-  loginError.textContent = message;
-  loginForm.hidden = false;
-  tokenInput.focus();
+  statusLabel.textContent = `Error: ${(error as Error).message}`;
 }
 
 function showView(): void {
-  loginForm.hidden = true;
-  view.hidden = false;
-  refreshButton.hidden = logoutButton.hidden = pageNav.hidden = false;
+  view.hidden = projectSelect.hidden = pageNav.hidden = false;
   showPage(page);
 }
 
@@ -89,43 +68,56 @@ async function loadPage(): Promise<void> {
   else await loadTasks();
 }
 
-/** Loads the graph, which also checks the token, and then the current page if it is another one. */
+/** Loads the graph, and then the current page if it is another one. */
 async function load(): Promise<void> {
-  const token = localStorage.getItem(TOKEN_KEY);
-  if (!token) {
-    showLogin();
-    return;
-  }
+  const loaded = project;
+  if (loaded === null) return;
   statusLabel.textContent = "Loading…";
   try {
-    const graph = await fetchGraph(token);
+    const graph = await fetchGraph(loaded);
+    if (loaded !== project) return;
     showView();
-    projectLabel.textContent = `— ${graph.project}`;
     const fileCount = graph.units.reduce((n, u) => n + u.files.length, 0) + graph.files.length + graph.unlinkedFiles.length;
     statusLabel.textContent = `${graph.units.length} units · ${fileCount} file links · ${graph.fileRelations.length} relations`;
     graphView.render(graph);
     graphView.highlight(filterInput.value);
     if (page !== "graph") await loadPage();
   } catch (error) {
-    handleError(error);
+    if (loaded === project) handleError(error);
   }
 }
 
-loginForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const token = tokenInput.value.trim();
-  if (!token) return;
-  localStorage.setItem(TOKEN_KEY, token);
-  tokenInput.value = "";
+/** Loads the projects, and opens the one that was open last in this browser or the first one. */
+async function start(): Promise<void> {
+  statusLabel.textContent = "Loading…";
+  try {
+    const names = await listProjects();
+    projectSelect.replaceChildren(...names.map((name) => new Option(name, name)));
+    const last = localStorage.getItem(PROJECT_KEY);
+    project = last !== null && names.includes(last) ? last : names[0];
+    projectSelect.value = project;
+  } catch (error) {
+    handleError(error);
+    return;
+  }
+  await load();
+}
+
+projectSelect.addEventListener("change", () => {
+  if (!skillsView.confirmDiscard() || !tasksView.confirmDiscard()) {
+    projectSelect.value = project ?? "";
+    return;
+  }
+  project = projectSelect.value;
+  localStorage.setItem(PROJECT_KEY, project);
+  skillsView.reset();
+  tasksView.reset();
+  // Until the new graph is loaded, the old one must not look like it.
+  view.hidden = true;
   void load();
 });
 
-logoutButton.addEventListener("click", () => {
-  localStorage.removeItem(TOKEN_KEY);
-  showLogin();
-});
-
-refreshButton.addEventListener("click", () => void loadPage());
+refreshButton.addEventListener("click", () => void (project === null ? start() : view.hidden ? load() : loadPage()));
 
 for (const button of pageButtons) {
   button.addEventListener("click", () => {
@@ -136,4 +128,4 @@ for (const button of pageButtons) {
 
 filterInput.addEventListener("input", () => graphView.highlight(filterInput.value));
 
-void load();
+void start();

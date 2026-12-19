@@ -263,7 +263,7 @@ async fn each_model_may_be_missing() {
         describing.search_structure(&json!({ "query": "x" })).await,
         describing.file_structure(&json!({ "paths": ["a.rs"], "query": "x" })).await,
     ] {
-        assert!(result.unwrap_err().contains("EMBEDDING_MODEL"));
+        assert!(result.unwrap_err().contains("EMBEDDING_HOST"));
     }
 
     // Another process with embeddings only continues in the same database.

@@ -3,11 +3,10 @@
 
 The backend validates every write and computes the search vectors, so it must be running:
 
-    API_TOKEN=<token of project-a> python3 scripts/seed_domain.py --dry-run
-    API_TOKEN=<token of project-a> python3 scripts/seed_domain.py
+    python3 scripts/seed_domain.py --project project-a --dry-run
+    python3 scripts/seed_domain.py --project project-a
 
 Environment:
-    API_TOKEN  token of the project in data/config.yaml (required)
     API_URL    base URL of whogilty (default http://localhost:2033)
 
 Only adds what is missing: nodes are matched by kind and name, and existing nodes, relations and code
@@ -20,6 +19,7 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # --- Nodes: name -> description, or name -> (owner, description). Names are unique across all kinds. ---
@@ -431,16 +431,16 @@ class SeedError(Exception):
 
 
 class Api:
-    def __init__(self, url, token):
+    def __init__(self, url, project):
         self.url = url.rstrip("/")
-        self.token = token
+        self.query = urllib.parse.urlencode({"project": project})
 
     def call(self, method, path, body=None):
         request = urllib.request.Request(
-            self.url + path,
+            f"{self.url}{path}?{self.query}",
             method=method,
             data=None if body is None else json.dumps(body).encode(),
-            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
+            headers={"Content-Type": "application/json"},
         )
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
@@ -476,8 +476,6 @@ def all_relations():
 
 def seed(api, project, dry_run):
     code = api.call("GET", "/api/graph")
-    if code["project"] != project:
-        raise SeedError(f"the token belongs to project '{code['project']}', not '{project}'; nothing was written")
     domain = api.call("GET", "/api/domain/graph")
 
     ids = {}  # node name -> id
@@ -553,14 +551,11 @@ def seed(api, project, dry_run):
 
 def main():
     parser = argparse.ArgumentParser(description="Add the domain graph of whogilty to a project (see the file header).")
-    parser.add_argument("--project", default="project-a", help="expected projectName of the token (default project-a)")
+    parser.add_argument("--project", default="project-a", help="projectName in data/config.yaml (default project-a)")
     parser.add_argument("--dry-run", action="store_true", help="show what would be created, write nothing")
     args = parser.parse_args()
 
-    token = os.environ.get("API_TOKEN", "").strip()
-    if not token:
-        parser.error("set API_TOKEN to the token of the project")
-    api = Api(os.environ.get("API_URL", "").strip() or "http://localhost:2033", token)
+    api = Api(os.environ.get("API_URL", "").strip() or "http://localhost:2033", args.project)
     try:
         seed(api, args.project, args.dry_run)
     except SeedError as e:

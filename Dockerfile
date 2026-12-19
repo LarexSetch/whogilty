@@ -25,7 +25,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system --add safe.directory '*'
 COPY --from=build /src/target/release/whogilty /usr/local/bin/whogilty
+# All interfaces of the container. The published port decides who can reach it.
 ENV CONFIG_PATH=/data/config.yaml \
+    APP_HOST=0.0.0.0:2033 \
     RUST_LOG=info
 VOLUME /data
 EXPOSE 2033

@@ -18,8 +18,8 @@ use whogilty_backend::project::Project;
 
 use super::WordEmbedder;
 
-pub const TOKEN: &str = "test-token";
-pub const OTHER_TOKEN: &str = "other-token";
+pub const PROJECT: &str = "test-project";
+pub const OTHER_PROJECT: &str = "other-project";
 pub const STATUSES: [&str; 4] = ["create", "todo", "progress", "done"];
 
 pub const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -59,19 +59,19 @@ impl Deref for App {
 }
 
 impl App {
-    /// Where the project of `TOKEN` keeps its snapshots.
+    /// Where the project of `PROJECT` keeps its snapshots.
     pub fn snapshots(&self) -> PathBuf {
-        self.dir.0.join("snapshots").join(format!("{TOKEN}.sqlite"))
+        self.dir.0.join("snapshots").join(format!("{PROJECT}.sqlite"))
     }
 }
 
-/// Two projects in one folder, each with its own token. Starting a task needs a database file.
+/// Two projects in one folder, selected by their names. Starting a task needs a database file.
 pub fn app() -> App {
     let dir = TempDir::new();
-    let open = |token: &str| Arc::new(Project::open(token, &dir.0.join(format!("{token}.sqlite"))).unwrap());
-    let project = open(TOKEN);
-    let tokens = vec![(TOKEN.to_owned(), project.clone()), (OTHER_TOKEN.to_owned(), open(OTHER_TOKEN))];
-    App { router: router(AppState::new(tokens, Arc::new(WordEmbedder), 0.1)), project, dir }
+    let open = |name: &str| Arc::new(Project::open(name, &dir.0.join(format!("{name}.sqlite"))).unwrap());
+    let project = open(PROJECT);
+    let projects = vec![project.clone(), open(OTHER_PROJECT)];
+    App { router: router(AppState::new(projects, Arc::new(WordEmbedder), 0.1)), project, dir }
 }
 
 pub fn file_names(dir: &Path) -> Vec<String> {
@@ -81,14 +81,17 @@ pub fn file_names(dir: &Path) -> Vec<String> {
     names
 }
 
-pub async fn download(app: &Router, token: &str, id: &str) -> (StatusCode, Vec<u8>) {
-    download_from(app, token, &format!("/api/task/{id}/snapshot")).await
+pub fn in_project(uri: &str, project: &str) -> String {
+    format!("{uri}{}project={project}", if uri.contains('?') { '&' } else { '?' })
 }
 
-pub async fn download_from(app: &Router, token: &str, uri: &str) -> (StatusCode, Vec<u8>) {
+pub async fn download(app: &Router, project: &str, id: &str) -> (StatusCode, Vec<u8>) {
+    download_from(app, project, &format!("/api/task/{id}/snapshot")).await
+}
+
+pub async fn download_from(app: &Router, project: &str, uri: &str) -> (StatusCode, Vec<u8>) {
     let request = Request::builder()
-        .uri(uri)
-        .header("authorization", format!("Bearer {token}"))
+        .uri(in_project(uri, project))
         .body(Body::empty())
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
@@ -96,11 +99,10 @@ pub async fn download_from(app: &Router, token: &str, uri: &str) -> (StatusCode,
     (status, response.into_body().collect().await.unwrap().to_bytes().to_vec())
 }
 
-pub async fn call_as(app: &Router, token: &str, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+pub async fn call_as(app: &Router, project: &str, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
     let request = Request::builder()
         .method(method)
-        .uri(uri)
-        .header("authorization", format!("Bearer {token}"))
+        .uri(in_project(uri, project))
         .header("content-type", "application/json")
         .body(body.map_or(Body::empty(), |b| Body::from(b.to_string())))
         .unwrap();
@@ -112,7 +114,7 @@ pub async fn call_as(app: &Router, token: &str, method: &str, uri: &str, body: O
 }
 
 pub async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
-    call_as(app, TOKEN, method, uri, body).await
+    call_as(app, PROJECT, method, uri, body).await
 }
 
 pub async fn create(app: &Router, title: &str) -> String {

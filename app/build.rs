@@ -6,7 +6,7 @@ use std::process::Command;
 use std::{env, fs};
 
 const SOURCES: &[&str] =
-    &["src", "public", "index.html", "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts"];
+    &["src", "index.html", "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts"];
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -45,8 +45,7 @@ fn build(dist: &Path) -> PathBuf {
 }
 
 fn npm(ui: &Path, args: &[&str]) {
-    // Of the API on another address, only for the dev server: the built-in UI always uses its own origin.
-    let output = Command::new("npm").args(args).current_dir(ui).env_remove("API_HOST").output();
+    let output = Command::new("npm").args(args).current_dir(ui).output();
     let output = output.unwrap_or_else(|e| panic!("npm is needed to build the UI (or set WHOGILTY_UI_DIST): {e}"));
     if !output.status.success() {
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();

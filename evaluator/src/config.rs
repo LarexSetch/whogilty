@@ -10,7 +10,7 @@ use serde_json::Value;
 
 const DEFAULT_IMAGE: &str = "ghcr.io/larexsetch/whogilty:latest";
 
-/// No `Debug`: it holds tokens.
+/// No `Debug`: it holds the tokens of the models.
 pub struct Config {
     pub work_dir: PathBuf,
     pub backend_image: String,
@@ -25,7 +25,8 @@ pub struct Project {
     pub name: String,
     /// Without a slash at the end.
     pub api_url: String,
-    pub api_token: String,
+    /// In the config of the application.
+    pub project_name: String,
     pub repo: PathBuf,
     /// For evaluations that name no agent.
     pub agent: AgentKind,
@@ -132,8 +133,7 @@ struct RawProject {
     name: String,
     #[serde(default)]
     api_url: String,
-    #[serde(default)]
-    api_token: String,
+    project_name: Option<String>,
     #[serde(default)]
     repo: PathBuf,
     agent: Option<AgentKind>,
@@ -180,8 +180,9 @@ impl Config {
         let gateway = problems.file("gateway", base, &raw.gateway);
         // The application checks the rest, but only after an evaluation was claimed.
         let is_set = |value: &Value| value.as_str().is_some_and(|v| !v.trim().is_empty());
-        let has_model = is_set(&raw.models["apiUrl"]) && is_set(&raw.models["embedding"]["model"]);
-        problems.check(has_model, "models.apiUrl and models.embedding.model must be set");
+        let is_embedding = |m: &Value| m["kind"] == "embedding" && is_set(&m["host"]) && is_set(&m["name"]);
+        let has_model = raw.models.as_array().is_some_and(|models| models.iter().any(is_embedding));
+        problems.check(has_model, "models must have an entry of the kind embedding with host and name");
         let poll_seconds = raw.poll_seconds.unwrap_or(10);
         problems.check(poll_seconds > 0, "pollSeconds must be > 0");
         problems.check(!raw.projects.is_empty(), "projects is empty");
@@ -215,7 +216,6 @@ impl Config {
 fn project(raw: RawProject, at: &str, base: &Path, problems: &mut Problems) -> Project {
     let is_http = raw.api_url.starts_with("http://") || raw.api_url.starts_with("https://");
     problems.check(is_http, format!("{at}: apiUrl must start with http:// or https://"));
-    problems.check(!raw.api_token.trim().is_empty(), format!("{at}: apiToken is not set"));
     let repo = base.join(&raw.repo);
     if raw.repo.as_os_str().is_empty() {
         problems.add(format!("{at}: repo is not set"));
@@ -253,9 +253,9 @@ fn project(raw: RawProject, at: &str, base: &Path, problems: &mut Problems) -> P
     let penalty_is_valid = turn_penalty.is_finite() && turn_penalty >= 0.0;
     problems.check(penalty_is_valid, format!("{at}: scoring.turnPenalty must be >= 0"));
     Project {
+        project_name: raw.project_name.unwrap_or_else(|| raw.name.clone()),
         name: raw.name,
         api_url: raw.api_url.trim_end_matches('/').to_owned(),
-        api_token: raw.api_token,
         repo,
         // A missing agent was reported above, so this value is never used.
         agent: raw.agent.unwrap_or(AgentKind::Claude),

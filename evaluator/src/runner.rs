@@ -480,8 +480,8 @@ impl Runner {
         answer: &mut String,
     ) -> Result<std::result::Result<Proposal, String>> {
         job.repository.add_worktree(&run.worktree, job.commit).await?;
-        let (url, token) = self.start_graph(job, run).await?;
-        let copy = Api::isolated(url, token)?;
+        let url = self.start_graph(job, run).await?;
+        let copy = Api::isolated(url)?;
         let graph = job.stop.or(copy.graph()).await?;
         create_private_dir(&run.agent_config)?;
         let prompt = Input { task: &job.prompt, graph: &graph, calls, paths, earlier, refused }.prompt();
@@ -704,15 +704,15 @@ impl Runner {
         let mcp_config = match run.arm {
             Arm::Default => None,
             Arm::Whogilty => {
-                let (url, token) = self.start_graph(job, run).await?;
+                let url = self.start_graph(job, run).await?;
                 if !ops.is_empty() {
-                    let graph = Api::isolated(url.clone(), token.clone())?;
+                    let graph = Api::isolated(url.clone())?;
                     let ids = stop.or(graph.mutate(ops)).await.context("applying the changes to the snapshot")?;
                     let is_created = |opid: &String| ops.iter().any(|op| op["op"] == "create_unit" && op["opid"] == **opid);
                     created_units.extend(ids.into_iter().filter(|(opid, _)| is_created(opid)).map(|(opid, id)| (id, opid)));
                 }
                 let file = run.graph.join("mcp.json");
-                graph::write_mcp_config(&file, &self.config.gateway, &url, &token, &run.worktree)?;
+                graph::write_mcp_config(&file, &self.config.gateway, &url, &run.worktree)?;
                 Some(file)
             }
         };
@@ -759,15 +759,13 @@ impl Runner {
         Ok(Work { end, duration, log, changes, tests, contaminated, created_units })
     }
 
-    /// Starts an isolated graph from the snapshot of the task and returns its address and token.
-    async fn start_graph(&self, job: &Job<'_>, run: &Run) -> Result<(String, String)> {
+    /// Starts an isolated graph from the snapshot of the task and returns its address.
+    async fn start_graph(&self, job: &Job<'_>, run: &Run) -> Result<String> {
         create_private_dir(&run.graph)?;
         let database = run.graph.join(graph::DATABASE);
         job.stop.or(job.api.download_snapshot(&job.task.id, &database)).await.context("loading the snapshot")?;
-        let token = graph::new_token();
-        graph::write_backend_config(&run.graph, &token, job.project.similarity_threshold, &self.config.models)?;
-        let url = self.docker.start(&self.config.backend_image, &job.evaluation, &run.graph, job.stop).await?;
-        Ok((url, token))
+        graph::write_backend_config(&run.graph, job.project.similarity_threshold, &self.config.models)?;
+        self.docker.start(&self.config.backend_image, &job.evaluation, &run.graph, job.stop).await
     }
 
     /// Problems are only logged: they must not hide the result of the run.

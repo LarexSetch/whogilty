@@ -8,7 +8,6 @@ import {
   setTaskCommit,
   setTaskStatus,
   TASK_STATUSES,
-  UnauthorizedError,
   updateTask,
   type Task,
   type TaskRef,
@@ -54,15 +53,15 @@ export class TasksView {
   /** The task in the form as last loaded; null for a new task or when the form is closed. */
   private task: Task | null = null;
   private busy = false;
-  /** Changes with the token, so that late answers for another project are dropped. */
+  /** Changes with the project, so that late answers for another project are dropped. */
   private session = 0;
 
   constructor(
-    private readonly token: () => string | null,
-    /** Called with errors that do not belong to the form, and with every 401. */
+    private readonly project: () => string | null,
+    /** Called with errors that do not belong to the form. */
     private readonly onError: (error: unknown) => void,
   ) {
-    this.evaluations = new EvaluationsView(token, onError, (taskId, latest) => {
+    this.evaluations = new EvaluationsView(project, (taskId, latest) => {
       const label = evaluationLabel(latest);
       if (this.labels.get(taskId) === label) return;
       this.labels.set(taskId, label);
@@ -84,29 +83,29 @@ export class TasksView {
 
   /** Reloads the board and the selected task. Unsaved text in the form is kept. */
   async load(): Promise<void> {
-    await this.run(async (token, isCurrent) => {
-      const tasks = await listTasks(token);
+    await this.run(async (project, isCurrent) => {
+      const tasks = await listTasks(project);
       if (!isCurrent()) return;
       this.tasks = tasks;
       this.renderBoard();
-      void this.loadLabels(token, isCurrent);
+      void this.loadLabels(project, isCurrent);
       const selected = this.task;
       if (!selected || this.isDirty()) return;
       if (!tasks.some((t) => t.id === selected.id)) {
         this.closeForm();
         return;
       }
-      const task = await getTask(token, selected.id);
+      const task = await getTask(project, selected.id);
       if (isCurrent()) this.openForm(task);
     }, false);
   }
 
   /** Adds the last evaluation to the cards of finished tasks, one after the other: the board can be used meanwhile. */
-  private async loadLabels(token: string, isCurrent: () => boolean): Promise<void> {
+  private async loadLabels(project: string, isCurrent: () => boolean): Promise<void> {
     for (const task of this.tasks.filter((t) => t.status === "done")) {
       try {
-        const newest = (await listEvaluations(token, task.id))[0];
-        const label = newest && evaluationLabel(await getEvaluation(token, newest.id));
+        const newest = (await listEvaluations(project, task.id))[0];
+        const label = newest && evaluationLabel(await getEvaluation(project, newest.id));
         if (!isCurrent()) return;
         if (label && this.labels.get(task.id) !== label) {
           this.labels.set(task.id, label);
@@ -172,8 +171,8 @@ export class TasksView {
 
   private async select(id: string): Promise<void> {
     if (this.busy || !this.confirmDiscard()) return;
-    await this.run(async (token, isCurrent) => {
-      const task = await getTask(token, id);
+    await this.run(async (project, isCurrent) => {
+      const task = await getTask(project, id);
       if (isCurrent()) this.openForm(task);
     }, false);
   }
@@ -257,7 +256,7 @@ export class TasksView {
     return !this.form.hidden && (this.isTextDirty() || this.isCommitDirty());
   }
 
-  private confirmDiscard(): boolean {
+  confirmDiscard(): boolean {
     return !this.isDirty() || window.confirm("Discard unsaved changes?");
   }
 
@@ -266,20 +265,20 @@ export class TasksView {
     const title = this.titleInput.value;
     const description = this.descriptionInput.value;
     const commit = this.commitInput.value;
-    await this.run(async (token, isCurrent) => {
+    await this.run(async (project, isCurrent) => {
       let id = this.task?.id;
-      if (id) await updateTask(token, id, title, description);
-      else id = await createTask(token, title, description);
-      await this.reopen(token, id, "Saved.", isCurrent, commit);
+      if (id) await updateTask(project, id, title, description);
+      else id = await createTask(project, title, description);
+      await this.reopen(project, id, "Saved.", isCurrent, commit);
     });
   }
 
   private async saveCommit(): Promise<void> {
     const id = this.task?.id;
     if (!id) return;
-    await this.run(async (token, isCurrent) => {
-      await setTaskCommit(token, id, this.commitInput.value.trim());
-      await this.reopen(token, id, "Start commit saved.", isCurrent);
+    await this.run(async (project, isCurrent) => {
+      await setTaskCommit(project, id, this.commitInput.value.trim());
+      await this.reopen(project, id, "Start commit saved.", isCurrent);
     });
   }
 
@@ -288,9 +287,9 @@ export class TasksView {
     const next = task && nextStatus(task.status);
     if (!next) return;
     const commit = next === "progress" ? this.commitInput.value.trim() : "";
-    await this.run(async (token, isCurrent) => {
-      await setTaskStatus(token, task.id, next, commit || undefined);
-      await this.reopen(token, task.id, `Moved to ${LABELS[next]}.`, isCurrent);
+    await this.run(async (project, isCurrent) => {
+      await setTaskStatus(project, task.id, next, commit || undefined);
+      await this.reopen(project, task.id, `Moved to ${LABELS[next]}.`, isCurrent);
     });
   }
 
@@ -298,8 +297,8 @@ export class TasksView {
     const task = this.task;
     if (!task) return;
     if (!window.confirm(`Delete task "${task.title}"? Its snapshot of the graph and its evaluations are deleted too.`)) return;
-    await this.run(async (token, isCurrent) => {
-      await deleteTask(token, task.id);
+    await this.run(async (project, isCurrent) => {
+      await deleteTask(project, task.id);
       if (!isCurrent()) return;
       this.tasks = this.tasks.filter((t) => t.id !== task.id);
       this.closeForm();
@@ -307,13 +306,12 @@ export class TasksView {
   }
 
   /** Shows the new state after a successful change. */
-  private async reopen(token: string, id: string, done: string, isCurrent: () => boolean, commit?: string): Promise<void> {
+  private async reopen(project: string, id: string, done: string, isCurrent: () => boolean, commit?: string): Promise<void> {
     let task: Task;
     let tasks: TaskRef[];
     try {
-      [task, tasks] = await Promise.all([getTask(token, id), listTasks(token)]);
+      [task, tasks] = await Promise.all([getTask(project, id), listTasks(project)]);
     } catch (error) {
-      if (error instanceof UnauthorizedError) throw error;
       if (!isCurrent()) return;
       // The change itself is saved: an open form would offer to send it again.
       this.closeForm();
@@ -328,21 +326,21 @@ export class TasksView {
 
   /** Runs one request with the form locked. Errors of form actions are shown next to the form. */
   private async run(
-    action: (token: string, isCurrent: () => boolean) => Promise<void>,
+    action: (project: string, isCurrent: () => boolean) => Promise<void>,
     inForm = true,
   ): Promise<void> {
-    const token = this.token();
-    if (this.busy || !token) return;
+    const project = this.project();
+    if (this.busy || !project) return;
     const session = this.session;
     const isCurrent = () => session === this.session;
     this.busy = true;
     if (inForm) this.setMessage("");
     this.updateControls();
     try {
-      await action(token, isCurrent);
+      await action(project, isCurrent);
     } catch (error) {
       if (!isCurrent()) return;
-      if (inForm && !(error instanceof UnauthorizedError)) this.setMessage((error as Error).message, true);
+      if (inForm) this.setMessage((error as Error).message, true);
       else this.onError(error);
     } finally {
       if (isCurrent()) {

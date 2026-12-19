@@ -29,7 +29,7 @@ async fn main() -> ExitCode {
             for problem in problems {
                 error!("{problem}");
             }
-            error!("required environment: API_URL, API_TOKEN, REQUEST_TIMEOUT (seconds)");
+            error!("required environment: API_URL, REQUEST_TIMEOUT (seconds)");
             return ExitCode::FAILURE;
         }
     };

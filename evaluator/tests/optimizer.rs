@@ -41,7 +41,7 @@ if [ "$WHOGILTY_ARM" = whogilty ]; then
   n="$(count worker)"
   for arg in "$@"; do case "$arg" in */mcp.json) mcp="$arg";; esac; done
   value() { sed -n "s/.*\"$1\": \"\([^\"]*\)\".*/\1/p" "$mcp"; }
-  ask() { curl -sS --noproxy '*' -H "Authorization: Bearer $(value API_TOKEN)" "$@"; }
+  ask() { curl -sS --noproxy '*' "$@"; }
   answer="$(ask "$(value API_URL)/api/contextualize?query=money")"
   printf '%s' "$answer" > "$SEEN/answer-$n"
   ask -H 'Content-Type: application/json' -d '{"ops":[

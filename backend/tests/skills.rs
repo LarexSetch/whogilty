@@ -15,7 +15,6 @@ use whogilty_backend::api::{router, AppState};
 use whogilty_backend::project::Project;
 use whogilty_backend::store::SkillTarget;
 
-const TOKEN: &str = "test-token";
 const SKILL: &str = "error-handling";
 const OTHER: &str = "payment-retries";
 
@@ -198,14 +197,13 @@ fn reads_carry_own_skills_only() {
 }
 
 fn app(project: Project) -> axum::Router {
-    router(AppState::new(vec![(TOKEN.to_owned(), Arc::new(project))], Arc::new(WordEmbedder), 0.1))
+    router(AppState::new(vec![Arc::new(project)], Arc::new(WordEmbedder), 0.1))
 }
 
 async fn call(app: &axum::Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
     let builder = Request::builder()
         .method(method)
-        .uri(uri)
-        .header("authorization", format!("Bearer {TOKEN}"));
+        .uri(uri);
     let request = match body {
         Some(body) => builder.header("content-type", "application/json").body(Body::from(body.to_string())),
         None => builder.body(Body::empty()),

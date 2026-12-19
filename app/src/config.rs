@@ -1,17 +1,18 @@
 //! The one configuration file of the application (YAML), see `config.example.yaml`.
 
-use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use whogilty_backend::config::{Config as BackendConfig, ProjectConfig, DEFAULT_SIMILARITY_THRESHOLD};
-use whogilty_mcp::config::{model_url, EmbeddingConfig, Endpoint, StructureConfig, SummaryConfig};
+use whogilty_mcp::config::{
+    model_url, EmbeddingConfig, Endpoint, StructureConfig, SummaryConfig, MODEL_TIMEOUT, SUMMARY_MAX_LENGTH,
+};
 
-const DEFAULT_HOST: &str = "0.0.0.0:2033";
+/// Only this computer: there is no authentication.
+const DEFAULT_HOST: &str = "127.0.0.1:2033";
 
-/// No `Debug`: it holds tokens and keys.
+/// No `Debug`: it holds the tokens of the models.
 pub struct Config {
     /// Address and port to listen on.
     pub host: String,
@@ -19,7 +20,6 @@ pub struct Config {
     pub backend: BackendConfig,
     /// For the graph. The structure of files uses the same model.
     pub embedding: EmbeddingConfig,
-    pub model_timeout: Duration,
     /// One for every entry of `backend.config`, in the same order.
     pub structures: Vec<Result<StructureConfig, String>>,
 }
@@ -30,48 +30,48 @@ struct File {
     app_host: Option<String>,
     similarity_threshold: Option<f32>,
     task_tools: Option<bool>,
-    models: Option<Models>,
+    models: Option<Vec<Model>>,
     config: Vec<Entry>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Entry {
-    #[serde(rename = "api_token")]
-    api_token: String,
     database: PathBuf,
     project_name: String,
     project_root: Option<PathBuf>,
     structure_database: Option<PathBuf>,
 }
 
-/// Both models are on one server with an OpenAI-compatible API.
+/// Each model has its own server with an OpenAI-compatible API.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Models {
-    api_url: String,
-    api_key: Option<String>,
-    /// Seconds for one request.
-    timeout: Option<NonZeroU64>,
-    embedding: Embedding,
-    summary: Option<Summary>,
+#[serde(deny_unknown_fields)]
+struct Model {
+    #[serde(alias = "KIND")]
+    kind: Kind,
+    /// The base URL.
+    #[serde(alias = "HOST")]
+    host: String,
+    #[serde(alias = "TOKEN")]
+    token: Option<String>,
+    #[serde(alias = "NAME")]
+    name: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Embedding {
-    model: String,
-    max_input: Option<NonZeroUsize>,
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Embedding,
+    Summary,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Summary {
-    model: String,
-    concurrency: Option<NonZeroUsize>,
-    language: Option<String>,
-    max_input: Option<NonZeroUsize>,
-    max_length: Option<NonZeroUsize>,
+impl Kind {
+    fn label(self) -> &'static str {
+        match self {
+            Kind::Embedding => "embedding",
+            Kind::Summary => "summary",
+        }
+    }
 }
 
 impl Config {
@@ -90,30 +90,11 @@ impl Config {
     /// Relative paths start at `base`, the folder of the file.
     fn parse(text: &str, base: &Path) -> Result<Self> {
         let file: File = serde_yaml::from_str(text)?;
-        let models = file.models.context("models is not set: the graph needs an external embedding model")?;
-        let url = model_url("models.apiUrl", models.api_url.trim()).map_err(|e| anyhow!(e))?;
-        let key = models.api_key.filter(|key| !key.trim().is_empty());
-        let endpoint = |name: &str, model: String| {
-            if model.trim().is_empty() {
-                bail!("models.{name}.model is empty");
-            }
-            Ok(Endpoint { url: url.clone(), model, key: key.clone() })
-        };
-        let embedding = EmbeddingConfig {
-            endpoint: endpoint("embedding", models.embedding.model)?,
-            max_input: number(models.embedding.max_input, 1_500),
-        };
-        let summary_max_length = number(models.summary.as_ref().and_then(|s| s.max_length), 300);
-        let summary = match models.summary {
-            None => None,
-            Some(summary) => Some(SummaryConfig {
-                endpoint: endpoint("summary", summary.model)?,
-                concurrency: number(summary.concurrency, 2),
-                language: summary.language.unwrap_or_else(|| "English".to_owned()),
-                max_input: number(summary.max_input, 16_000),
-            }),
-        };
-        let model_timeout = Duration::from_secs(models.timeout.map_or(30, NonZeroU64::get));
+        let models = file.models.unwrap_or_default();
+        let embedding = endpoint(&models, Kind::Embedding)?
+            .context("models has no entry of the kind embedding: the graph needs an external embedding model")?;
+        let embedding = EmbeddingConfig::new(embedding);
+        let summary = endpoint(&models, Kind::Summary)?.map(SummaryConfig::new);
 
         let mut structures = Vec::new();
         let mut projects = Vec::new();
@@ -122,13 +103,12 @@ impl Config {
             structures.push(root.map(|root| StructureConfig {
                 root,
                 database: entry.structure_database.map(|path| base.join(path)),
-                summary_max_length,
-                model_timeout,
+                summary_max_length: SUMMARY_MAX_LENGTH,
+                model_timeout: MODEL_TIMEOUT,
                 summary: summary.clone(),
                 embedding: Some(embedding.clone()),
             }));
             projects.push(ProjectConfig {
-                api_token: entry.api_token,
                 database: std::path::absolute(base.join(entry.database))?,
                 project_name: entry.project_name,
             });
@@ -144,14 +124,26 @@ impl Config {
             task_tools: file.task_tools.unwrap_or(true),
             backend,
             embedding,
-            model_timeout,
             structures,
         })
     }
 }
 
-fn number(value: Option<NonZeroUsize>, default: usize) -> usize {
-    value.map_or(default, NonZeroUsize::get)
+/// The only model of this kind.
+fn endpoint(models: &[Model], kind: Kind) -> Result<Option<Endpoint>> {
+    let label = kind.label();
+    let mut models = models.iter().filter(|model| model.kind == kind);
+    let Some(model) = models.next() else { return Ok(None) };
+    if models.next().is_some() {
+        bail!("models has more than one entry of the kind {label}");
+    }
+    let name = model.name.trim();
+    if name.is_empty() {
+        bail!("the name of the {label} model is empty");
+    }
+    let url = model_url(&format!("host of the {label} model"), model.host.trim()).map_err(|e| anyhow!(e))?;
+    let key = model.token.as_deref().map(str::trim).filter(|token| !token.is_empty());
+    Ok(Some(Endpoint { url, model: name.to_owned(), key: key.map(str::to_owned) }))
 }
 
 /// A problem only disables the tools that need the files of the project.
@@ -183,14 +175,14 @@ fn check_structures(structures: &[Result<StructureConfig, String>]) -> Result<()
 mod tests {
     use super::*;
 
-    const MODELS: &str = "models: {apiUrl: 'http://localhost:1/v1/', apiKey: secret, embedding: {model: e5}}\n";
+    const MODELS: &str = "models: [{kind: embedding, host: 'http://localhost:1/v1/', token: secret, name: e5}]\n";
 
     fn parse(text: &str) -> Result<Config> {
         Config::parse(text, Path::new(env!("CARGO_MANIFEST_DIR")))
     }
 
-    fn entry(token: &str, database: &str, name: &str, more: &str) -> String {
-        format!("  - {{api_token: {token}, database: {database}, projectName: {name}{more}}}\n")
+    fn entry(database: &str, name: &str, more: &str) -> String {
+        format!("  - {{database: {database}, projectName: {name}{more}}}\n")
     }
 
     fn with(entries: &[String]) -> Result<Config> {
@@ -203,9 +195,9 @@ mod tests {
 
     #[test]
     fn defaults_and_relative_paths() {
-        let config = with(&[entry("t", "./a.sqlite", "a", ", projectRoot: ., structureDatabase: s.sqlite")]).unwrap();
+        let config = with(&[entry("./a.sqlite", "a", ", projectRoot: ., structureDatabase: s.sqlite")]).unwrap();
         let base = Path::new(env!("CARGO_MANIFEST_DIR"));
-        assert_eq!((config.host.as_str(), config.task_tools), ("0.0.0.0:2033", true));
+        assert_eq!((config.host.as_str(), config.task_tools), ("127.0.0.1:2033", true));
         assert_eq!(config.backend.similarity_threshold, DEFAULT_SIMILARITY_THRESHOLD);
         assert_eq!(config.backend.config[0].database, base.join("a.sqlite"));
         assert_eq!((config.embedding.endpoint.url.as_str(), config.embedding.max_input), ("http://localhost:1/v1", 1500));
@@ -215,18 +207,30 @@ mod tests {
     }
 
     #[test]
-    fn the_embedding_model_is_required() {
-        let entry = entry("t", "a.sqlite", "a", "");
-        assert!(problem(parse(&format!("config:\n{entry}"))).contains("models is not set"));
-        let bad_url = format!("models: {{apiUrl: localhost, embedding: {{model: e5}}}}\nconfig:\n{entry}");
-        assert!(problem(parse(&bad_url)).contains("models.apiUrl"));
-        let no_name = format!("models: {{apiUrl: 'http://x', embedding: {{model: ''}}}}\nconfig:\n{entry}");
-        assert!(problem(parse(&no_name)).contains("models.embedding.model"));
+    fn every_model_has_its_own_server() {
+        let entry = entry("a.sqlite", "a", ", projectRoot: .");
+        let models = |models: &str| parse(&format!("models: [{models}]\nconfig:\n{entry}"));
+        let embedding = "{kind: embedding, host: 'http://a/v1', token: '', name: e5}";
+        // Upper case works too.
+        let summary = "{KIND: summary, HOST: 'https://b/v1/', TOKEN: secret, NAME: chat}";
+
+        let config = models(&format!("{summary}, {embedding}")).unwrap();
+        let values = |e: &Endpoint| (e.url.clone(), e.model.clone(), e.key.clone());
+        assert_eq!(values(&config.embedding.endpoint), ("http://a/v1".into(), "e5".into(), None));
+        let summary_model = config.structures[0].as_ref().unwrap().summary.as_ref().unwrap();
+        assert_eq!(values(&summary_model.endpoint), ("https://b/v1".into(), "chat".into(), Some("secret".into())));
+
+        assert!(problem(models(summary)).contains("no entry of the kind embedding"));
+        assert!(problem(parse(&format!("config:\n{entry}"))).contains("no entry of the kind embedding"));
+        assert!(problem(models(&format!("{embedding}, {embedding}"))).contains("more than one entry"));
+        assert!(problem(models("{kind: embedding, host: localhost, name: e5}")).contains("http://"));
+        assert!(problem(models("{kind: embedding, host: 'http://x', name: ''}")).contains("name of the embedding"));
+        assert!(models("{kind: embedding, host: 'http://x', name: e5, timeout: 5}").is_err(), "no more settings");
     }
 
     #[test]
     fn a_missing_root_is_only_a_problem_of_the_project() {
-        let config = with(&[entry("t", "a.sqlite", "a", ""), entry("u", "b.sqlite", "b", ", projectRoot: /no/such")]);
+        let config = with(&[entry("a.sqlite", "a", ""), entry("b.sqlite", "b", ", projectRoot: /no/such")]);
         let config = config.unwrap();
         for structure in config.structures {
             assert!(structure.unwrap_err().contains("projectRoot"));
@@ -234,20 +238,20 @@ mod tests {
     }
 
     #[test]
-    fn tokens_and_databases_belong_to_one_project() {
-        let entry = |token, database, name| entry(token, database, name, "");
-        assert!(with(&[entry("t", "a.sqlite", "a"), entry("u", "./a.sqlite", "a")]).is_ok());
-        assert!(problem(with(&[entry("t", "a.sqlite", "a"), entry("t", "b.sqlite", "b")])).contains("api_token"));
-        assert!(problem(with(&[entry("t", "a.sqlite", "a"), entry("u", "./a.sqlite", "b")])).contains("two different"));
+    fn names_and_databases_are_unique() {
+        let entry = |database, name| entry(database, name, "");
+        assert!(with(&[entry("a.sqlite", "a"), entry("b.sqlite", "b")]).is_ok());
+        assert!(problem(with(&[entry("a.sqlite", "a"), entry("b.sqlite", "a")])).contains("projectName 'a'"));
+        assert!(problem(with(&[entry("a.sqlite", "a"), entry("./a.sqlite", "b")])).contains("database is already"));
         assert!(problem(with(&[])).contains("config"));
     }
 
     #[test]
     fn structure_databases_belong_to_one_root() {
-        let a = entry("t", "a.sqlite", "a", ", projectRoot: src, structureDatabase: s.sqlite");
-        let b = entry("u", "b.sqlite", "b", ", projectRoot: ., structureDatabase: s.sqlite");
+        let a = entry("a.sqlite", "a", ", projectRoot: src, structureDatabase: s.sqlite");
+        let b = entry("b.sqlite", "b", ", projectRoot: ., structureDatabase: s.sqlite");
         assert!(problem(with(&[a.clone(), b])).contains("must not be the same"));
-        let c = entry("u", "b.sqlite", "b", ", projectRoot: src");
+        let c = entry("b.sqlite", "b", ", projectRoot: src");
         assert!(problem(with(&[a, c])).contains("two different values"));
     }
 

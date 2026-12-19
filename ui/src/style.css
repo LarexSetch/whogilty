@@ -98,27 +98,6 @@ main {
   position: relative;
 }
 
-.login {
-  max-width: 360px;
-  margin: 12vh auto 0;
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  background: #ffffff;
-  border: 1px solid #d0d7de;
-  border-radius: 8px;
-}
-
-.login h1 {
-  margin: 0;
-  font-size: 20px;
-}
-
-.login p {
-  margin: 0;
-}
-
 #view {
   position: absolute;
   inset: 0;

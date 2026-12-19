@@ -16,23 +16,9 @@ services:
       APP_HOST: 0.0.0.0:2033
       RUST_LOG: info
     ports:
-      # Loopback only: outside traffic must come through Traefik
+      # Only this computer: there is no authentication
       - "127.0.0.1:2033:2033"
     extra_hosts:
       # A model server on the host is http://host.docker.internal:<port>
       - host.docker.internal:host-gateway
     restart: unless-stopped
-    networks:
-      - default
-      - proxy
-    labels:
-      - traefik.enable=true
-      - traefik.docker.network=proxy
-      - traefik.http.routers.whogilty.rule=Host(`whogilty.airux.org`)
-      - traefik.http.routers.whogilty.entrypoints=websecure
-      - traefik.http.services.whogilty.loadbalancer.server.port=2033
-
-networks:
-  # Shared with the Traefik stack; create once: docker network create proxy
-  proxy:
-    external: true

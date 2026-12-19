@@ -12,7 +12,7 @@ use crate::evaluation::{self, Agent, Claim, Evaluation, EvaluationView, RunRepor
 use crate::mutate::{self, MutateOutcome};
 use crate::proposal::{self, Proposal, ProposalReport};
 use crate::query::{self, Context as UnitContext, Expansion, Graph};
-use crate::search::{Searcher, TargetType};
+use crate::search::{self, Searcher, TargetType};
 use crate::skill::{self, Skill, SkillError};
 use crate::store::{self, SkillRef};
 use crate::task::{self, Status, Task, TaskError, TaskRef};
@@ -59,6 +59,14 @@ impl Project {
 
     pub fn indexed_items(&self) -> Result<usize> {
         Ok(self.searcher.read().map_err(|_| anyhow!("searcher lock poisoned"))?.len())
+    }
+
+    /// Computes every vector again with the current model. Returns their number.
+    pub fn reindex(&self, embedder: &dyn Embedder) -> Result<usize> {
+        let conn = self.conn()?;
+        let count = search::reindex(&conn, embedder)?;
+        self.reload_searcher(&conn)?;
+        Ok(count)
     }
 
     pub fn contextualize(&self, embedder: &dyn Embedder, text: &str, threshold: f32) -> Result<UnitContext> {

@@ -4,14 +4,15 @@ use std::time::Duration;
 
 pub struct Config {
     pub api_url: String,
-    pub api_token: String,
+    /// `None`: the application has only one project.
+    pub project: Option<String>,
     pub timeout: Duration,
     /// Whether the task tools are offered.
     pub task_tools: bool,
 }
 
 impl Config {
-    /// Reads and checks API_URL, API_TOKEN, REQUEST_TIMEOUT and the optional TASK_TOOLS. Returns every problem found.
+    /// Reads and checks API_URL, REQUEST_TIMEOUT and the optional PROJECT_NAME and TASK_TOOLS. Returns every problem found.
     pub fn from_env() -> Result<Self, Vec<String>> {
         let get = variable;
         let mut problems = Vec::new();
@@ -23,10 +24,6 @@ impl Config {
                 problems.push(format!("API_URL must start with http:// or https://, got '{url}'"))
             }
             Some(_) => {}
-        }
-        let api_token = get("API_TOKEN");
-        if api_token.is_none() {
-            problems.push("API_TOKEN is not set".to_owned());
         }
         let timeout = match get("REQUEST_TIMEOUT") {
             None => {
@@ -43,10 +40,10 @@ impl Config {
         };
         let task_tools = task_tools(get("TASK_TOOLS")).map_err(|e| problems.push(e)).unwrap_or_default();
 
-        match (api_url, api_token, timeout) {
-            (Some(api_url), Some(api_token), Some(timeout)) if problems.is_empty() => Ok(Self {
+        match (api_url, timeout) {
+            (Some(api_url), Some(timeout)) if problems.is_empty() => Ok(Self {
                 api_url: api_url.trim_end_matches('/').to_owned(),
-                api_token,
+                project: get("PROJECT_NAME"),
                 timeout,
                 task_tools,
             }),
@@ -67,6 +64,11 @@ fn task_tools(raw: Option<String>) -> Result<bool, String> {
 pub fn project_root_from_env() -> Result<PathBuf, String> {
     project_root(variable("PROJECT_ROOT"))
 }
+
+/// For one request to a model. Long enough for a local server that loads the model first.
+pub const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
+/// In characters.
+pub const SUMMARY_MAX_LENGTH: usize = 300;
 
 /// Configuration of the structure part. It is separate: the existing tools work without it.
 #[derive(Clone, Debug)]
@@ -100,6 +102,18 @@ pub struct EmbeddingConfig {
     pub max_input: usize,
 }
 
+impl SummaryConfig {
+    pub fn new(endpoint: Endpoint) -> Self {
+        Self { endpoint, concurrency: 2, language: "English".to_owned(), max_input: 16_000 }
+    }
+}
+
+impl EmbeddingConfig {
+    pub fn new(endpoint: Endpoint) -> Self {
+        Self { endpoint, max_input: 1_500 }
+    }
+}
+
 /// A model behind an OpenAI-compatible API.
 #[derive(Clone)]
 pub struct Endpoint {
@@ -128,53 +142,34 @@ impl StructureConfig {
         let root = project_root(get("PROJECT_ROOT")).map_err(|e| problems.push(e)).unwrap_or_default();
         let database = get("DATABASE").map(|raw| database_path(&raw, &root)).transpose();
         let database = database.map_err(|e| problems.push(e)).unwrap_or_default();
-        let mut number = |name: &str, default: usize| match get(name).map(|raw| (raw.parse::<usize>(), raw)) {
-            None => default,
-            Some((Ok(value), _)) if value > 0 => value,
-            Some((_, raw)) => {
-                problems.push(format!("{name} must be a whole number > 0, got '{raw}'"));
-                default
-            }
-        };
-        let summary_max_length = number("SUMMARY_MAX_LENGTH", 300);
-        let model_timeout = Duration::from_secs(number("MODEL_TIMEOUT", 30) as u64);
-        let concurrency = number("SUMMARY_CONCURRENCY", 2);
-        let summary_max_input = number("SUMMARY_MAX_INPUT", 16_000);
-        let embedding_max_input = number("EMBEDDING_MAX_INPUT", 1_500);
-        let (summary, embedding) = endpoints(get).map_err(|e| problems.push(e)).unwrap_or_default();
-        let summary = summary.map(|endpoint| SummaryConfig {
-            endpoint,
-            concurrency,
-            language: get("SUMMARY_LANGUAGE").unwrap_or_else(|| "English".to_owned()),
-            max_input: summary_max_input,
-        });
-        let embedding = embedding.map(|endpoint| EmbeddingConfig { endpoint, max_input: embedding_max_input });
+        let mut model = |kind| endpoint(kind, &get).map_err(|e| problems.push(e)).unwrap_or_default();
+        let (summary, embedding) = (model("SUMMARY"), model("EMBEDDING"));
         if problems.is_empty() {
-            Ok(Self { root, database, summary_max_length, model_timeout, summary, embedding })
+            Ok(Self {
+                root,
+                database,
+                summary_max_length: SUMMARY_MAX_LENGTH,
+                model_timeout: MODEL_TIMEOUT,
+                summary: summary.map(SummaryConfig::new),
+                embedding: embedding.map(EmbeddingConfig::new),
+            })
         } else {
             Err(problems.join("; "))
         }
     }
 }
 
-/// Of the description model and the embedding model. One server has both; a model without a name is not used.
-fn endpoints(get: impl Fn(&str) -> Option<String>) -> Result<(Option<Endpoint>, Option<Endpoint>), String> {
-    let (summary, embedding) = (get("SUMMARY_MODEL"), get("EMBEDDING_MODEL"));
-    let no_model = summary.is_none() && embedding.is_none();
-    let Some(url) = get("MODEL_API_URL") else {
-        return if no_model {
-            Ok((None, None))
-        } else {
-            Err("MODEL_API_URL is not set; it is required with SUMMARY_MODEL and EMBEDDING_MODEL".to_owned())
-        };
-    };
-    let url = model_url("MODEL_API_URL", &url)?;
-    if no_model {
-        return Err("MODEL_API_URL is set without a model: set SUMMARY_MODEL, EMBEDDING_MODEL or both".to_owned());
+/// `<kind>_HOST`, `<kind>_NAME` and the optional `<kind>_TOKEN`. Without the first two the model is not used.
+fn endpoint(kind: &str, get: impl Fn(&str) -> Option<String>) -> Result<Option<Endpoint>, String> {
+    let (host, name) = (format!("{kind}_HOST"), format!("{kind}_NAME"));
+    match (get(&host), get(&name)) {
+        (None, None) => Ok(None),
+        (Some(url), Some(model)) => {
+            Ok(Some(Endpoint { url: model_url(&host, &url)?, model, key: get(&format!("{kind}_TOKEN")) }))
+        }
+        (None, _) => Err(format!("{host} is not set; it is required with {name}")),
+        (_, None) => Err(format!("{name} is not set; it is required with {host}")),
     }
-    let key = get("MODEL_API_KEY");
-    let endpoint = |model| Endpoint { url: url.clone(), model, key: key.clone() };
-    Ok((summary.map(endpoint), embedding.map(endpoint)))
 }
 
 /// The base address of a model server without a slash at the end. `name` is the setting, for the message.
@@ -259,39 +254,29 @@ mod tests {
     }
 
     #[test]
-    fn models_are_optional_and_share_one_server() {
+    fn every_model_is_optional_and_has_its_own_server() {
         let root = ("PROJECT_ROOT", env!("CARGO_MANIFEST_DIR"));
         let config = read(&[root]).unwrap();
         assert!(config.summary.is_none() && config.embedding.is_none());
-        assert_eq!(config.model_timeout, Duration::from_secs(30));
 
-        let server = [root, ("MODEL_API_URL", "http://localhost:1/v1/"), ("MODEL_API_KEY", "secret-key")];
-        let with = |models: &[(&'static str, &'static str)]| read(&[&server[..], models].concat());
-        let config = with(&[("EMBEDDING_MODEL", "e5")]).unwrap();
-        assert!(config.summary.is_none());
-        assert_eq!(config.embedding.unwrap().max_input, 1500);
-        let config = with(&[("SUMMARY_MODEL", "chat")]).unwrap();
-        assert!(config.summary.is_some() && config.embedding.is_none());
-
-        let config = with(&[("SUMMARY_MODEL", "chat"), ("EMBEDDING_MODEL", "e5")]).unwrap();
+        let embedding = [("EMBEDDING_HOST", "http://localhost:1/v1/"), ("EMBEDDING_NAME", "e5")];
+        let summary = [("SUMMARY_HOST", "https://models/v1"), ("SUMMARY_NAME", "chat"), ("SUMMARY_TOKEN", "secret-key")];
+        let config = read(&[&[root], &embedding[..], &summary[..]].concat()).unwrap();
         assert!(!format!("{config:?}").contains("secret-key"));
         let (summary, embedding) = (config.summary.unwrap().endpoint, config.embedding.unwrap().endpoint);
-        assert_eq!((summary.model.as_str(), embedding.model.as_str()), ("chat", "e5"));
-        for endpoint in [summary, embedding] {
-            assert_eq!((endpoint.url.as_str(), endpoint.key.as_deref()), ("http://localhost:1/v1", Some("secret-key")));
-        }
+        let values = |e: Endpoint| (e.url, e.model, e.key);
+        assert_eq!(values(embedding), ("http://localhost:1/v1".into(), "e5".into(), None));
+        assert_eq!(values(summary), ("https://models/v1".into(), "chat".into(), Some("secret-key".into())));
 
-        assert!(with(&[]).unwrap_err().contains("EMBEDDING_MODEL"));
-        for model in ["SUMMARY_MODEL", "EMBEDDING_MODEL"] {
-            assert!(read(&[root, (model, "m")]).unwrap_err().contains("MODEL_API_URL is not set"));
-            assert!(read(&[root, ("MODEL_API_URL", "x"), (model, "m")]).unwrap_err().contains("http://"));
-        }
+        assert!(read(&[root, ("SUMMARY_NAME", "m")]).unwrap_err().contains("SUMMARY_HOST is not set"));
+        assert!(read(&[root, ("EMBEDDING_HOST", "http://x")]).unwrap_err().contains("EMBEDDING_NAME is not set"));
+        assert!(read(&[root, ("SUMMARY_NAME", "m"), ("SUMMARY_HOST", "x")]).unwrap_err().contains("http://"));
     }
 
     #[test]
     fn every_problem_is_reported() {
-        let error = read(&[("DATABASE", "mysql://x"), ("SUMMARY_MAX_LENGTH", "0"), ("MODEL_TIMEOUT", "x")]).unwrap_err();
-        for name in ["PROJECT_ROOT", "DATABASE", "SUMMARY_MAX_LENGTH", "MODEL_TIMEOUT"] {
+        let error = read(&[("DATABASE", "mysql://x"), ("SUMMARY_NAME", "m"), ("EMBEDDING_NAME", "m")]).unwrap_err();
+        for name in ["PROJECT_ROOT", "DATABASE", "SUMMARY_HOST", "EMBEDDING_HOST"] {
             assert!(error.contains(name), "{error}");
         }
     }

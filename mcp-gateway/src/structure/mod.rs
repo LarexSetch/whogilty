@@ -143,7 +143,7 @@ impl Project {
 
     fn embedder(&self) -> Result<&Embedder, String> {
         self.embedder.as_ref().ok_or_else(|| {
-            "searching needs an embedding model: none is configured (EMBEDDING_MODEL of the gateway)".to_owned()
+            "searching needs an embedding model: none is configured (EMBEDDING_HOST and EMBEDDING_NAME of the gateway)".to_owned()
         })
     }
 

@@ -6,7 +6,7 @@ mod common;
 use axum::http::StatusCode;
 use axum::Router;
 use common::app::{
-    app, call, call_as, create_at, download, set_status as set_task_status, App, TempDir, COMMIT, OTHER_TOKEN, TOKEN,
+    app, call, call_as, create_at, download, set_status as set_task_status, App, TempDir, COMMIT, OTHER_PROJECT, PROJECT,
 };
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -92,7 +92,7 @@ fn report(arm: &str, iteration: u32) -> Value {
 }
 
 fn database(app: &App) -> Connection {
-    Connection::open(app.dir.0.join(format!("{TOKEN}.sqlite"))).unwrap()
+    Connection::open(app.dir.0.join(format!("{PROJECT}.sqlite"))).unwrap()
 }
 
 fn count(conn: &Connection, table: &str) -> i64 {
@@ -384,8 +384,7 @@ async fn a_large_report_is_accepted_up_to_the_limit() {
     assert_eq!(call(&app, "PUT", &uri, Some(body.clone())).await.0, StatusCode::NO_CONTENT);
 
     body["calls"][0]["items"][0]["reason"] = json!("x".repeat(10 * 1024 * 1024));
-    let request = axum::http::Request::put(&uri)
-        .header("authorization", format!("Bearer {TOKEN}"))
+    let request = axum::http::Request::put(common::app::in_project(&uri, PROJECT))
         .header("content-type", "application/json")
         .body(axum::body::Body::from(body.to_string()))
         .unwrap();
@@ -401,7 +400,7 @@ async fn an_evaluation_protects_its_task_and_is_deleted_with_it() {
     let uri = format!("/api/task/{task}");
     let commit = json!({"commit": "a".repeat(40)});
     assert_eq!(call(&app, "DELETE", &uri, None).await.0, StatusCode::CONFLICT);
-    assert_eq!(download(&app, TOKEN, &task).await.0, StatusCode::OK);
+    assert_eq!(download(&app, PROJECT, &task).await.0, StatusCode::OK);
 
     // The commit stays fixed after the end; an expired lease no longer protects the task.
     expire_lease(&app, &id);
@@ -420,7 +419,7 @@ async fn a_snapshot_has_no_evaluations() {
     assert_eq!(put_run(&app, &id, RUN_B, &report("whogilty", 0)).await, StatusCode::NO_CONTENT);
     let task = create_at(&app, "todo").await;
     assert_eq!(set_task_status(&app, &task, "progress").await, StatusCode::NO_CONTENT);
-    let (_, file) = download(&app, TOKEN, &task).await;
+    let (_, file) = download(&app, PROJECT, &task).await;
     for text in ["secret query", "does not exist"] {
         assert!(!file.windows(text.len()).any(|w| w == text.as_bytes()), "{text}");
     }
@@ -436,7 +435,7 @@ async fn evaluations_of_one_project_are_hidden_from_another() {
     let app = app();
     let (task, id) = queued(&app).await;
     let lease = Some(json!({"lease_seconds": 60}));
-    let (status, _) = call_as(&app, OTHER_TOKEN, "POST", "/api/evaluation/claim", lease.clone()).await;
+    let (status, _) = call_as(&app, OTHER_PROJECT, "POST", "/api/evaluation/claim", lease.clone()).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     claim(&app).await;
     assert_eq!(put_run(&app, &id, RUN_B, &report("whogilty", 0)).await, StatusCode::NO_CONTENT);
@@ -451,8 +450,8 @@ async fn evaluations_of_one_project_are_hidden_from_another() {
         ("GET", format!("/api/task/{task}/evaluation"), None),
         ("POST", format!("/api/task/{task}/evaluation"), Some(json!({}))),
     ] {
-        assert_eq!(call_as(&app, OTHER_TOKEN, method, &uri, body.clone()).await.0, StatusCode::NOT_FOUND, "{uri}");
-        assert_eq!(call_as(&app, "wrong", method, &uri, body).await.0, StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(call_as(&app, OTHER_PROJECT, method, &uri, body.clone()).await.0, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(call_as(&app, "wrong", method, &uri, body).await.0, StatusCode::NOT_FOUND, "{uri}");
     }
     assert_eq!(read(&app, &id).await["status"], "running");
 }

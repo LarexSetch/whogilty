@@ -15,7 +15,8 @@ use crate::config::Config;
 #[derive(Clone)]
 pub struct Backend {
     transport: Transport,
-    token: String,
+    /// `None`: the backend has only one project.
+    project: Option<String>,
 }
 
 #[derive(Clone)]
@@ -37,12 +38,12 @@ impl Backend {
             .build()
             .context("building HTTP client")?;
         let transport = Transport::Http { client, base: config.api_url.clone(), timeout: config.timeout };
-        Ok(Self { transport, token: config.api_token.clone() })
+        Ok(Self { transport, project: config.project.clone() })
     }
 
-    /// Calls the routes of the backend without a network. The backend checks the token as usual.
-    pub fn local(routes: Router, token: String) -> Self {
-        Self { transport: Transport::Local(routes), token }
+    /// Calls the routes of the backend without a network.
+    pub fn local(routes: Router, project: String) -> Self {
+        Self { transport: Transport::Local(routes), project: Some(project) }
     }
 
     pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Reply, String> {
@@ -68,9 +69,11 @@ impl Backend {
         query: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<Reply, String> {
+        let mut query = query.to_vec();
+        query.extend(self.project.as_deref().map(|project| ("project", project)));
         let (status, text) = match &self.transport {
             Transport::Http { client, base, timeout } => {
-                let mut request = client.request(method, format!("{base}{path}")).query(query).bearer_auth(&self.token);
+                let mut request = client.request(method, format!("{base}{path}")).query(&query);
                 if let Some(body) = body {
                     request = request.json(body);
                 }
@@ -87,7 +90,7 @@ impl Backend {
                 (status, response.text().await.map_err(|e| format!("reading backend response failed: {e}"))?)
             }
             Transport::Local(routes) => {
-                let request = self.local_request(method, path, query, body)?;
+                let request = local_request(method, path, &query, body)?;
                 let response = routes.clone().oneshot(request).await.unwrap_or_else(|never| match never {});
                 let status = response.status().as_u16();
                 let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await;
@@ -99,26 +102,24 @@ impl Backend {
         let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
         Ok(Reply { status, body })
     }
+}
 
-    fn local_request(
-        &self,
-        method: Method,
-        path: &str,
-        query: &[(&str, &str)],
-        body: Option<&Value>,
-    ) -> Result<Request<Body>, String> {
-        // Only for the encoding of the query; the host is never used.
-        let mut url = Url::parse(&format!("http://local{path}")).map_err(|e| format!("bad path '{path}': {e}"))?;
-        if !query.is_empty() {
-            url.query_pairs_mut().extend_pairs(query);
-        }
-        let target = url.query().map_or(url.path().to_owned(), |query| format!("{}?{query}", url.path()));
-        Request::builder()
-            .method(method)
-            .uri(target)
-            .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
-            .map_err(|e| format!("building the request to the backend failed: {e}"))
+fn local_request(
+    method: Method,
+    path: &str,
+    query: &[(&str, &str)],
+    body: Option<&Value>,
+) -> Result<Request<Body>, String> {
+    // Only for the encoding of the query; the host is never used.
+    let mut url = Url::parse(&format!("http://local{path}")).map_err(|e| format!("bad path '{path}': {e}"))?;
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
     }
+    let target = url.query().map_or(url.path().to_owned(), |query| format!("{}?{query}", url.path()));
+    Request::builder()
+        .method(method)
+        .uri(target)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+        .map_err(|e| format!("building the request to the backend failed: {e}"))
 }

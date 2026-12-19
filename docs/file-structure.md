@@ -70,7 +70,7 @@ Searching:  query  -> embedding -> similarity search -> nodes
 ```
 
 ```
-[AI Agent] --MCP--> [MCP Gateway] --routes of the API + token--> [Backend]      existing tools, unchanged
+[AI Agent] --MCP--> [MCP Gateway] --routes of the API--> [Backend]      existing tools, unchanged
                                |
                                +--> [Project files]                      read only
                                +--> [Structure database: nodes, descriptions, vectors]
@@ -144,10 +144,10 @@ have anonymous functions and are not nodes.
 Every block gets a `summary`. A model writes it if one is configured.
 
 * **Interface**: the OpenAI-compatible chat completions API. It covers external providers and local servers (for example
-  Ollama or llama.cpp) with the same code; only the URL, key and model name differ.
+  Ollama or llama.cpp) with the same code; only the URL, token and model name differ.
 * **No model configured**: the summary is the first sentence of `comment`, otherwise `signature`; for a Markdown block,
-  its first sentence. It is cut to `SUMMARY_MAX_LENGTH`. Everything else works the same.
-* **Privacy**: the description model receives source code. Nothing is sent to it unless `SUMMARY_MODEL` is set, and
+  its first sentence. It is cut to 300 characters. Everything else works the same.
+* **Privacy**: the description model receives source code. Nothing is sent to it unless `SUMMARY_HOST` and `SUMMARY_NAME` are set, and
   only files that pass the rules in Indexing are sent. The README must say this next to the variable.
 
 Every block is described on its own, in its own request. It never waits for the summary of its parent or children, so
@@ -162,8 +162,7 @@ blocks are described in any order and a changed method does not cause its class 
 | `h`              | not sent: the summary is its text, the same as its name                      |
 | `block`          | its text; under 200 characters it is not sent and is its own summary         |
 
-* The input is cut to `SUMMARY_MAX_INPUT` characters. The summary is written in `SUMMARY_LANGUAGE` and cut to
-  `SUMMARY_MAX_LENGTH`.
+* The input is cut to 16000 characters. The summary is written in English and cut to 300 characters.
 * Descriptions are cached by a hash of the whole request (prompt, input and model name), so a block is not described
   again when its file is moved or only other blocks of the file changed.
 * If a request fails, the summary without a model is used and the block stays `pending`.
@@ -193,7 +192,7 @@ source = passagePrefix + join([sourceId, names, parent, summary], "\n")
 * `parent` is the signature of the enclosing node, only for a file; in a document the headers are already in `names`.
   The summary of the parent is not used, so a child does not depend on the description of its parent.
 * A part that is empty is left out.
-* The string is cut to `EMBEDDING_MAX_INPUT` characters. The summary is last, so the place is never lost.
+* The string is cut to 1500 characters. The summary is last, so the place is never lost.
 
 ## Indexing
 
@@ -237,8 +236,8 @@ Only nodes that have a vector can be found.
 
 * The source types to search are a filter, applied before the limit. `search_structure` searches `file` and `doc` by
   default, so tests never push source code out of the results; tests are found only when `test` is asked for.
-* If no embedding model is configured, a search is a tool error that names `EMBEDDING_MODEL`.
-* If the model does not answer within `MODEL_TIMEOUT`, a search is a tool error with the reason.
+* If no embedding model is configured, a search is a tool error that names `EMBEDDING_HOST`.
+* If the model does not answer within 60 seconds, a search is a tool error with the reason.
 
 ## Database
 
@@ -267,7 +266,7 @@ Two small tables hold the state of the work: `models` (`name`, `fingerprint` of 
   configuration, `vectors` is emptied and all nodes become `pending`.
 * Every agent session with the stdio program starts its own gateway, so several processes may use one database: use WAL mode, a busy timeout
   and short write transactions. Only one process runs step 4 at a time, held by a lock in the database, so no block is
-  described twice. The lock is renewed before every request and expires after twice `MODEL_TIMEOUT`.
+  described twice. The lock is renewed before every request and expires after two minutes.
 
 ## Configuration
 
@@ -284,19 +283,17 @@ or indexes a whole home folder.
 |----------------------------|------------------------------------------------------------|------------------------------------------------------|
 | `PROJECT_ROOT`             | required                                                   | Absolute path of the project that source ids refer to |
 | `DATABASE`                 | `<project root>/.whogilty/database/files-structure.sqlite` | Structure database                                   |
-| `MODEL_TIMEOUT`            | `30`                                                       | Seconds to wait for one request to either model      |
-| `MODEL_API_URL`            | empty: no models                                           | Base URL of the server of both models; required if a model is set |
-| `MODEL_API_KEY`            | empty                                                      | Key; usually not needed for a local server           |
-| `SUMMARY_MODEL`            | empty: no description model                                | Name of the description model                        |
-| `SUMMARY_CONCURRENCY`      | `2`                                                        | Parallel requests to the description model           |
-| `SUMMARY_LANGUAGE`         | `English`                                                  | Language of the descriptions                         |
-| `SUMMARY_MAX_INPUT`        | `16000`                                                    | Characters of a block sent to the model              |
-| `SUMMARY_MAX_LENGTH`       | `300`                                                      | Characters of a summary                              |
-| `EMBEDDING_MODEL`          | empty: no search                                           | Name of the embedding model                          |
-| `EMBEDDING_MAX_INPUT`      | `1500`                                                     | Characters of a source string sent to the model      |
+| `EMBEDDING_HOST`           | empty: no search                                           | Base URL of the server of the embedding model, for example `http://localhost:11434/v1`. The model receives paths, names, signatures and summaries, not the full source code |
+| `EMBEDDING_NAME`           | empty                                                      | Name of the embedding model; required with the host  |
+| `EMBEDDING_TOKEN`          | empty                                                      | Token; usually not needed for a local server         |
+| `SUMMARY_HOST`             | empty: no description model                                | Base URL of the server of the chat model that writes the descriptions. **It receives source code of your project** |
+| `SUMMARY_NAME`             | empty                                                      | Name of the description model; required with the host |
+| `SUMMARY_TOKEN`            | empty                                                      | Token; usually not needed for a local server         |
 
-Both models are on one server, so the URL and the key are given once. Either model may be left out. A model without the
-URL, or the URL without a model, is a configuration error.
+Each model has its own server, and either may be left out. A host without a name, or a name without a host, is a
+configuration error. Everything else is fixed: 60 seconds for one request, 1500 characters of a text for the embedding
+model, 16000 characters of a block for the description model, two parallel requests to it, and descriptions in English of
+at most 300 characters.
 
 ## Tools
 

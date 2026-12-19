@@ -30,13 +30,13 @@ structure of source files (TypeScript, Rust, PHP) and Markdown documents, and se
 | Component         | Path           | Stack                      | Role                                                      |
 |-------------------|----------------|----------------------------|-----------------------------------------------------------|
 | Application       | `app/`         | Rust                       | The one program `whogilty`: reads the config, serves all modules below on one address |
-| Backend           | `backend/`     | Rust, SQLite               | Module for `/api`: REST API, storage, search, token auth  |
+| Backend           | `backend/`     | Rust, SQLite               | Module for `/api`: REST API, storage, search              |
 | MCP server        | `mcp-gateway/` | Rust                       | Module for `/mcp`: tools for agents, structure of project files. Also a stdio program, `whogilty-mcp` |
 | Graph UI          | `ui/`          | TypeScript                 | Module for `/`: browser view, packed into the binary      |
 | Evaluation Runner | `evaluator/`   | Rust                       | Separate host program that repeats finished tasks with and without whogilty; in development |
 
 ```
-                           whogilty, one process on APP_HOST (0.0.0.0:2033)
+                           whogilty, one process on APP_HOST (127.0.0.1:2033)
 [AI Agent] --HTTP/MCP-->  /mcp --> [MCP server] --> [Project files], [Structure database (SQLite)]
                                        |
                                        v
@@ -46,7 +46,7 @@ structure of source files (TypeScript, Rust, PHP) and Markdown documents, and se
 [MCP server], [Backend] --HTTP--> [External models: embeddings, descriptions (optional)]
 ```
 
-One database is one project. A single backend serves several projects: each API token maps to its own database.
+One database is one project. One instance serves several projects, which requests select by name.
 
 ## Requirements
 
@@ -61,25 +61,25 @@ Everything is in one file, `data/config.yaml`: the address, the models and the d
 [config.example.yaml](config.example.yaml).
 
 ```yaml
-appHost: "0.0.0.0:2033"     # address and port; 127.0.0.1:2033 = only this computer
+appHost: "127.0.0.1:2033"   # address and port; 0.0.0.0:2033 = every network interface
 similarityThreshold: 0.35   # optional; minimum similarity for search hits in the graph
-models:
-  apiUrl: "http://localhost:11434/v1"
-  embedding: { model: "multilingual-e5-small" }   # required
-  # summary: { model: "qwen2.5-coder:7b" }        # optional
+models:                     # each model has its own server; token may be empty
+  - { kind: embedding, host: "http://localhost:11434/v1", token: "", name: "multilingual-e5-small" }   # required
+  # - { kind: summary, host: "http://localhost:11434/v1", token: "", name: "qwen2.5-coder:7b" }        # optional
 config:
-  - api_token: "token-for-project-a"
-    projectName: "project-a"
+  - projectName: "project-a"
     database: "./project-a.sqlite"                # absolute, or relative to this config file
     projectRoot: "/projects/project-a"            # optional: the files of the project on the server
-  - api_token: "token-for-project-b"
-    projectName: "project-b"
+  - projectName: "project-b"
     database: "./project-b.sqlite"
 ```
 
-The token a client sends selects the project. Several tokens may point to the same database if they use the same
-`projectName`. A database file is created on first start if it does not exist. Restart after changing the config.
-Clients send their token as `Authorization: Bearer <token>`, to `/api` and to `/mcp`.
+`?project=<projectName>` selects the project, at `/api` and at `/mcp`. It may be left out if there is only one project.
+A database file is created on first start if it does not exist. Restart after changing the config.
+
+**There is no authentication.** whogilty is made for your own computer: everyone who can reach its address can read and
+change all projects. The default address is therefore `127.0.0.1`; use `0.0.0.0` only in a network you trust. Requests
+that a browser sends from other web sites are refused.
 
 Two environment variables exist: `CONFIG_PATH` (default `./config.yaml`) and `APP_HOST`, which replaces `appHost`.
 
@@ -88,8 +88,8 @@ where whogilty runs. Without it only these return an error or a note. If the fil
 [stdio gateway](#stdio-gateway) there.
 
 **Changing the embedding model** is allowed at any time. Vectors of different models do not match, so the graph finds its
-existing units, files, documents and skills badly or not at all until they are written again. The structure of files is
-indexed again by itself. `similarityThreshold` may need another value too. Role prefixes that some models need (E5,
+existing units, files, documents and skills badly or not at all until their vectors are computed again: stop the server,
+run `whogilty reindex` with the same config, and start it. The structure of files is indexed again by itself. `similarityThreshold` may need another value too. Role prefixes that some models need (E5,
 `nomic-embed-text`) are chosen by the model name, so keep the original name in it.
 
 **Privacy:** the embedding model receives the texts of the graph, and paths, names, signatures and summaries of project
@@ -99,8 +99,8 @@ inside, so it is never committed.
 
 ### Graph UI
 
-The UI is editable: it changes data through the backend API with the same token. It asks for an API token on first
-open, keeps it in browser `localStorage`, and shows the project that token belongs to. The buttons in the top right
+The UI is editable: it changes data through the backend API. The list in the header selects the project, which the browser
+remembers. The buttons in the top right
 corner open its three pages:
 
 * **Graph**: the responsibility graph (read-only). Child units are linked to their parent unit by an `involve` line.
@@ -116,7 +116,7 @@ corner open its three pages:
 
 ```bash
 mkdir -p data
-cp config.example.yaml data/config.yaml   # set models, tokens, databases and project names
+cp config.example.yaml data/config.yaml   # set models, databases and project names
 make up                    # pull the latest release image from ghcr.io and start
 make up VERSION=0.2.0      # or a given release
 make up-local              # or build the image from this checkout and start
@@ -126,6 +126,9 @@ make up-local              # or build the image from this checkout and start
 * API: <http://localhost:2033/api/...>
 * MCP: <http://localhost:2033/mcp>
 * A model server on the host is `http://host.docker.internal:<port>` in the config, not `localhost`.
+* The port is published only on this computer.
+* After a change of the embedding model: `docker compose stop`, `docker compose run --rm whogilty whogilty reindex`, then
+  `make up` or `make up-local` again. For a local image, set the variables of the `Makefile` for both commands too.
 * For `projectRoot`, mount the project in `docker-compose.yml` and use the path inside the container.
 * The config and databases live in the mounted folder `./data/`. Starting a task saves a copy of the project database
   in `./data/snapshots/`; deleting the task removes it. Approving graph changes saves a backup of the whole database
@@ -138,14 +141,14 @@ Check that it is up:
 
 ```bash
 curl http://localhost:2033/health
-curl -H "Authorization: Bearer token-for-project-a" http://localhost:2033/api/graph
+curl "http://localhost:2033/api/graph?project=project-a"
 ```
 
 ### Without Docker
 
 ```bash
 make app    # cargo build --release -p whogilty; also builds the UI with npm
-CONFIG_PATH=data/config.yaml APP_HOST=127.0.0.1:2033 target/release/whogilty
+CONFIG_PATH=data/config.yaml target/release/whogilty
 ```
 
 With `WHOGILTY_UI_DIST=<folder>` the build takes a UI that is already built, and needs no Node.js.
@@ -153,7 +156,10 @@ With `WHOGILTY_UI_DIST=<folder>` the build takes a UI that is already built, and
 ### Moving from the separate containers
 
 * Add `models` to `data/config.yaml`: the embedding model is no longer part of the image. With another model than
-  `multilingual-e5-small` the entries of the graph must be written again to be found.
+  `multilingual-e5-small`, run `whogilty reindex` once.
+* Remove every `api_token`. Each project is listed once: two entries may not share a name or a database.
+* Clients send `?project=<name>` in place of the token; the stdio gateway has `PROJECT_NAME` in place of `API_TOKEN`.
+* `docker-compose.yml` has no Traefik route any more: without authentication it must not be public.
 * The port is 2033, not 8080. `make up` removes the old `backend`, `ui` and `router` containers.
 * Agents use `http://<host>:2033/mcp`; the stdio gateway still works with the new `API_URL`.
 
@@ -167,7 +173,7 @@ money: see `maxBudgetUsd` and `maxIterations`. It needs git and Docker and is bu
 
 ```bash
 cargo build --release -p whogilty-runner
-cp runner.example.yaml runner.yaml          # set paths, tokens and commands; git ignores this file
+cp runner.example.yaml runner.yaml          # set paths, models and commands; git ignores this file
 target/release/whogilty-runner --check      # RUNNER_CONFIG selects another file
 target/release/whogilty-runner replay <project> <ops.json>   # would this graph change hide results that were used?
 ```
@@ -191,16 +197,15 @@ cd ui && npm test          # TypeScript type check
 
 ## Connecting an AI agent
 
-The MCP server is at `/mcp` (Streamable HTTP). The token selects the project.
+The MCP server is at `/mcp` (Streamable HTTP). `?project=<name>` selects the project.
 
 ### Claude Code
 
 ```bash
-claude mcp add --transport http whogilty http://localhost:2033/mcp \
-  --header "Authorization: Bearer token-for-project-a"
+claude mcp add --transport http whogilty "http://localhost:2033/mcp?project=project-a"
 ```
 
-Add `--scope project` to write the config to `.mcp.json` and share it with the repository. Do not commit real tokens.
+Add `--scope project` to write the config to `.mcp.json` and share it with the repository.
 Then run `/mcp` inside Claude Code to check that `whogilty` is connected.
 
 ### Other MCP clients
@@ -212,8 +217,7 @@ Most clients accept the same `mcpServers` JSON block. A ready-to-edit copy is in
   "mcpServers": {
     "whogilty": {
       "type": "http",
-      "url": "http://localhost:2033/mcp",
-      "headers": { "Authorization": "Bearer token-for-project-a" }
+      "url": "http://localhost:2033/mcp?project=project-a"
     }
   }
 }
@@ -229,7 +233,7 @@ for `linux-amd64` (Debian 12+, Ubuntu 22.04+) and `macos-arm64` (after a downloa
 ```bash
 claude mcp add whogilty \
   --env API_URL=http://localhost:2033 \
-  --env API_TOKEN=token-for-project-a \
+  --env PROJECT_NAME=project-a \
   --env REQUEST_TIMEOUT=30 \
   --env PROJECT_ROOT=/absolute/path/to/your/project \
   -- /absolute/path/to/whogilty-mcp
@@ -240,19 +244,19 @@ It does not read the config file of the server, only its own environment:
 | Variable          | Example                  | Description                              |
 |-------------------|--------------------------|------------------------------------------|
 | `API_URL`         | `http://localhost:2033`  | Base URL of whogilty             |
-| `API_TOKEN`       | `token-for-project-a`    | Project token from the backend config    |
 | `REQUEST_TIMEOUT` | `30`                     | HTTP request timeout, in seconds         |
 
-One more variable is optional:
+Two more variables are optional:
 
 | Variable     | Default | Description                                                                                  |
 |--------------|---------|----------------------------------------------------------------------------------------------|
+| `PROJECT_NAME` | empty | `projectName` in the config of the server; required if it has several projects                |
 | `TASK_TOOLS` | `on`    | `on` or `off`. With `off` the task tools are neither listed nor callable, and the instructions do not mention them |
 
 The tools `file_structure` and `search_structure` have their own variables. Without `PROJECT_ROOT`, or with a wrong
 value, only these two tools return an error; `set_task_status` then starts a task without a start commit.
-`file_structure` works without any model; searching needs an embedding model. Both models are used through one
-OpenAI-compatible API, local (for example Ollama or llama.cpp) or external, and each of them is optional. Without a
+`file_structure` works without any model; searching needs an embedding model. Each model is optional and has
+its own server with an OpenAI-compatible API, local (for example Ollama or llama.cpp) or external. Without a
 description model, summaries come from doc comments and signatures. The role prefixes that some embedding models need
 (E5, `nomic-embed-text`) are chosen by the model name, so keep the original name in it.
 
@@ -260,18 +264,14 @@ description model, summaries come from doc comments and signatures. The role pre
 |----------------------------|------------------------------------------------------------|------------------------------------------------------|
 | `PROJECT_ROOT`             | required for these tools                                   | Absolute path of the project                         |
 | `DATABASE`                 | `<project root>/.whogilty/database/files-structure.sqlite` | Structure database: a file path or `sqlite://<path>` |
-| `MODEL_TIMEOUT`            | `30`                                                       | Seconds to wait for one request to either model      |
-| `MODEL_API_URL`            | empty: no models                                           | Base URL of the server of both models, for example `http://localhost:11434/v1`; required if a model is set |
-| `MODEL_API_KEY`            | empty                                                      | Key; usually not needed for a local server           |
-| `SUMMARY_MODEL`            | empty: no description model                                | Chat model that writes the descriptions. **It receives source code of your project** |
-| `SUMMARY_CONCURRENCY`      | `2`                                                        | Parallel requests to the description model           |
-| `SUMMARY_LANGUAGE`         | `English`                                                  | Language of the descriptions                         |
-| `SUMMARY_MAX_INPUT`        | `16000`                                                    | Characters of a block sent to the model              |
-| `SUMMARY_MAX_LENGTH`       | `300`                                                      | Characters of a summary                              |
-| `EMBEDDING_MODEL`          | empty: no search                                           | Embedding model that makes the vectors. It receives paths, names, signatures and summaries, not the full source code |
-| `EMBEDDING_MAX_INPUT`      | `1500`                                                     | Characters of a text sent to the model               |
+| `EMBEDDING_HOST`           | empty: no search                                           | Base URL of the server of the embedding model, for example `http://localhost:11434/v1`. The model receives paths, names, signatures and summaries, not the full source code |
+| `EMBEDDING_NAME`           | empty                                                      | Name of the embedding model; required with the host  |
+| `EMBEDDING_TOKEN`          | empty                                                      | Token; usually not needed for a local server         |
+| `SUMMARY_HOST`             | empty: no description model                                | Base URL of the server of the chat model that writes the descriptions. **It receives source code of your project** |
+| `SUMMARY_NAME`             | empty                                                      | Name of the description model; required with the host |
+| `SUMMARY_TOKEN`            | empty                                                      | Token; usually not needed for a local server         |
 
-**Privacy:** nothing is sent to a model unless its name is set. Files ignored by `.gitignore` and hidden files are never
+**Privacy:** nothing is sent to a model that is not set. Files ignored by `.gitignore` and hidden files are never
 read. The structure never goes to the Backend.
 
 The gateway creates `.whogilty/` in the project for its database, with a `.gitignore` inside, so it is never committed.

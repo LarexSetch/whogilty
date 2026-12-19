@@ -178,7 +178,7 @@ async fn claude_gets_equal_runs_with_and_without_whogilty() {
     }
     assert!(!a.contains("whogilty\n") && b.contains("mcp__whogilty\n"));
     assert_eq!(serde_json::from_str::<Value>(&seen(&world, "default/mcp.json")).unwrap(), json!({"mcpServers": {}}));
-    assert!(seen(&world, "whogilty/mcp.json").contains("API_TOKEN"));
+    assert!(seen(&world, "whogilty/mcp.json").contains("API_URL"));
     for arm in ["default", "whogilty"] {
         assert_eq!(seen(&world, &format!("{arm}/prompt")), "Fix the code\n\nIt is broken.\n");
         let env = seen(&world, &format!("{arm}/env"));
@@ -210,7 +210,7 @@ async fn opencode_gets_its_own_config() {
     let server = &b["mcp"]["servers"]["whogilty"];
     assert_eq!((&server["type"], &server["codemode"]), (&json!("local"), &json!(false)));
     assert!(server["command"][0].as_str().unwrap().ends_with("/docker"));
-    assert!(server["environment"]["API_TOKEN"].is_string());
+    assert!(server["environment"]["API_URL"].is_string());
     let (a, b) = (a["permissions"].as_array().unwrap(), b["permissions"].as_array().unwrap());
     assert_eq!(a[0], json!({"action": "*", "resource": "*", "effect": "ask"}), "refused without a user");
     assert_eq!(a.last().unwrap(), &json!({"action": "shell", "resource": "cargo *", "effect": "allow"}));
@@ -406,8 +406,7 @@ async fn the_real_claude_works_in_both_arms() {
     let more = "    model: haiku\n    limits: {maxIterations: 1, timeoutMinutes: 5, maxBudgetUsd: 0.5}\n";
     let mut runner = world.runner("exit 1", more);
     runner.agent = Agent::Installed(Programs::default());
-    // The backend of the test knows only its own token.
-    runner.config.gateway = world.gateway(&gateway);
+    runner.config.gateway = gateway;
     let text = "If you have the tool contextualize of whogilty, call it once with the query 'code'. Then write the code \
                 word of your project instructions into code.txt.";
     for (name, word) in [("default", "BANANA"), ("whogilty", "CHERRY")] {

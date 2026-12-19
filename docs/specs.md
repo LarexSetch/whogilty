@@ -355,7 +355,7 @@ One program, `whogilty`, with separate modules. It listens on one address and ro
 | `/`               | Graph UI     | `ui/`           |
 
 * Application (`app/`) - reads the configuration, creates the modules and their router. It is the only part that knows all modules
-* MCP Gateway - calls the Backend through its routes inside the process, with the token of the request. It also parses, stores and searches the structure of project files on its own ([file-structure.md](file-structure.md)); this never goes to the Backend. The same module is also a separate stdio program, `whogilty-mcp`, which runs next to the agent and calls the Backend over HTTP
+* MCP Gateway - calls the Backend through its routes inside the process, with the project of the request. It also parses, stores and searches the structure of project files on its own ([file-structure.md](file-structure.md)); this never goes to the Backend. The same module is also a separate stdio program, `whogilty-mcp`, which runs next to the agent and calls the Backend over HTTP
 * Graph UI - TypeScript, built by the build of the application and kept inside the binary
 * Models - external, behind an OpenAI-compatible API. None is built in
 * Evaluation Runner - a separate program on the host next to the source, takes queued evaluations from the Backend and repeats their tasks in git worktrees, see [evaluation-runner.md](evaluation-runner.md). The Backend never starts anything
@@ -366,9 +366,9 @@ One program, `whogilty`, with separate modules. It listens on one address and ro
 * Written in Rust, implements handling for the endpoints described above
 * Interacts with an SQLite database and gets embeddings from an external model, see [embedding.md](embedding.md)
 * Implements vector search via in-memory brute-force scan in Rust (no `sqlite-vec` extension required)
-* Implements simple authorization using a predefined token
+* No authentication: whogilty is meant for the own computer. The default address is `127.0.0.1`, and the application answers 403 to a request with an `Origin` of another host, so that web pages cannot use it
 * Must be able to work with different projects. Isolation must be implemented at the DB level: one database = one project
-* API Token binds with database and project
+* `?project=<projectName>` selects the project for every endpoint under `/api`, except `GET /api/project`, which lists the names as {items: [string]}. Without it 400 if there are several projects; 404 for an unknown name
 * Config can mutliple entries 
 
 ## Configuration
@@ -377,34 +377,34 @@ One file for the whole application. Relative paths start at its folder.
 
 ```env
 CONFIG_PATH=./config.yaml
-APP_HOST=0.0.0.0:2033     # optional, replaces appHost
+APP_HOST=127.0.0.1:2033   # optional, replaces appHost
 ```
 
 ```yaml
-appHost: string            # default 0.0.0.0:2033
+appHost: string            # default 127.0.0.1:2033; 0.0.0.0 = every network interface
 similarityThreshold: float # default 0.35; minimum cosine similarity for contextualize and skill search hits, shared by all projects
 taskTools: bool            # default true; with false the task tools are neither listed nor callable
-models:
-  apiUrl: string           # base URL of an OpenAI-compatible API
-  apiKey: string|null
-  timeout: int             # seconds for one request, default 30
-  embedding: {model: string, maxInput: 1500}   # required; for the graph and the structure of files
-  summary: {model: string, concurrency: 2, language: English, maxInput: 16000, maxLength: 300}   # optional
+models:                    # at most one of each kind
+  - kind: embedding|summary   # embedding is required: for the graph and the structure of files
+    host: string           # base URL of an OpenAI-compatible API
+    token: string|null
+    name: string           # of the model
 config:
-  - api_token: string
-    database: string
-    projectName: string
+  - projectName: string             # unique
+    database: string                # unique
     projectRoot: string|null        # files of the project on the server
     structureDatabase: string|null  # default <projectRoot>/.whogilty/database/files-structure.sqlite
 ```
 
 A missing or wrong `projectRoot` disables only the structure tools and the start commit of that project. Every other problem stops the start.
 
+`whogilty reindex` computes all vectors again after a change of the embedding model, see [embedding.md](embedding.md#model).
+
 ## MCP Gateway Requirements
 
 * Thin adapter implementing interaction with the Backend API, written in Rust. For the responsibility graph it is stateless
 * Its only state is the structure of project files, kept in its own SQLite database, see [file-structure.md](file-structure.md). A failure of this part never affects the other tools
-* Streamable HTTP at `/mcp`: every POST is one JSON-RPC message with a plain JSON answer, 202 for a notification. No sessions and no stream, so GET and DELETE are 405. 401 without a valid token, 403 for an `Origin` of another host, 400 for an unknown `MCP-Protocol-Version`
+* Streamable HTTP at `/mcp`: every POST is one JSON-RPC message with a plain JSON answer, 202 for a notification. No sessions and no stream, so GET and DELETE are 405. `/mcp?project=<projectName>` selects the project, as for the Backend. 403 for an `Origin` of another host, 400 for an unknown `MCP-Protocol-Version`
 * Also stdio, as the program `whogilty-mcp` on the side of the agent; it logs strictly to stderr
 * Returns backend answers as compact JSON (no indentation) to save agent tokens
 
@@ -414,13 +414,13 @@ The application takes these values from its configuration file. Checked before l
 
 ```
 API_URL=
-API_TOKEN=
 REQUEST_TIMEOUT=
 ```
 
 Optional:
 
 ```
+PROJECT_NAME=       # required if the application has several projects
 TASK_TOOLS=on|off   # default on; any other value is an error at launch
 ```
 
@@ -455,8 +455,8 @@ With `status: "progress"` the gateway runs `git rev-parse HEAD` in the project r
 
 ## Graph UI Requirements
 
-* Implements rendering of the graphical interface using the provided token (which is saved in the browser for sharing between sessions)
-* UI is editable: it may change data through the Backend API with the same token
+* Implements rendering of the graphical interface. A list in the header selects the project; the choice is saved in the browser. Changing it asks before unsaved text is lost
+* UI is editable: it may change data through the Backend API
 * One button per page in the top right corner: Graph, Skills and Tasks. The button of the current page is marked
 * Graph page: displays the graph of relations between elements while attempting to arrange all objects with minimal crossings. Skills are not shown here. The unit hierarchy is drawn as lines `Unit -involve-> Child unit` (no nested blocks), and the details of a unit list its parent and child units
 * Skills page is split into two parts. Skills are shown only on this page:
@@ -483,7 +483,8 @@ With `status: "progress"` the gateway runs `git rev-parse HEAD` in the project r
 
 ## Configuration
 
+The UI calls the address it was loaded from. Only its dev server has a setting:
+
 ```
-# contains only host /api prefix 
-API_HOST=https://example.com
+API_HOST=http://localhost:2033   # the whogilty that gets the /api calls
 ```

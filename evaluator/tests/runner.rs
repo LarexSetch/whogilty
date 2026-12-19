@@ -78,9 +78,7 @@ async fn both_runs_are_equal_isolated_and_reported() {
     let env = &mcp["mcpServers"]["whogilty"]["env"];
     assert_eq!((&env["API_URL"], &env["TASK_TOOLS"]), (&json!(world.url), &json!("off")));
     assert_eq!(env["PROJECT_ROOT"], json!(folder.join("whogilty-0")));
-    let token = env["API_TOKEN"].as_str().unwrap();
-    assert!(token.len() == 64 && read("backend.yaml").contains(token), "a random token, the same on both sides");
-    assert!(read("backend.yaml").contains("apiUrl: http://model"), "the isolated backend uses the external model");
+    assert!(read("backend.yaml").contains("host: http://model"), "the isolated backend uses the external model");
     let calls = read("docker.calls");
     assert!(calls.contains(&format!("--label whogilty.evaluation={id} --detach --publish 127.0.0.1::2033")), "{calls}");
 
@@ -240,7 +238,7 @@ async fn a_real_container_serves_a_copy_of_the_graph() {
 [ $WHOGILTY_ARM = whogilty ] || exit 0
 value() { sed -n "s/.*\"$1\": \"\(.*\)\".*/\1/p" "$WHOGILTY_MCP_CONFIG"; }
 mkdir -p "$SEEN"
-curl -sf -H "Authorization: Bearer $(value API_TOKEN)" "$(value API_URL)/api/graph" > "$SEEN/graph"
+curl -sf "$(value API_URL)/api/graph" > "$SEEN/graph"
 "#;
     let mut runner = world.runner(agent, "");
     runner.docker = whogilty_runner::graph::Docker::new("docker");

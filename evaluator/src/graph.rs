@@ -7,7 +7,6 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use tokio::process::Command;
-use uuid::Uuid;
 
 use crate::process::{self, capture, End, Stop};
 
@@ -114,32 +113,26 @@ impl Docker {
     }
 }
 
-/// A random token for an isolated backend.
-pub fn new_token() -> String {
-    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
-}
-
-/// The config of the isolated backend: one project with this token, and the models of the real one.
-pub fn write_backend_config(folder: &Path, token: &str, similarity_threshold: f64, models: &Value) -> Result<()> {
+/// The config of the isolated backend: one project, and the models of the real one.
+pub fn write_backend_config(folder: &Path, similarity_threshold: f64, models: &Value) -> Result<()> {
     let config = json!({
         "appHost": "0.0.0.0:2033",
         "similarityThreshold": similarity_threshold,
         "models": models,
-        "config": [{"api_token": token, "database": format!("./{DATABASE}"), "projectName": "evaluation"}],
+        "config": [{"database": format!("./{DATABASE}"), "projectName": "evaluation"}],
     });
     Ok(std::fs::write(folder.join("config.yaml"), serde_yaml::to_string(&config)?)?)
 }
 
 /// The MCP config that gives the agent the isolated graph. The task tools are off, and the structure database is
 /// outside of the worktree.
-pub fn write_mcp_config(file: &Path, gateway: &Path, url: &str, token: &str, worktree: &Path) -> Result<()> {
+pub fn write_mcp_config(file: &Path, gateway: &Path, url: &str, worktree: &Path) -> Result<()> {
     let config = json!({"mcpServers": {"whogilty": {
         "type": "stdio",
         "command": gateway,
         "args": [],
         "env": {
             "API_URL": url,
-            "API_TOKEN": token,
             "REQUEST_TIMEOUT": "30",
             "TASK_TOOLS": "off",
             "PROJECT_ROOT": worktree,

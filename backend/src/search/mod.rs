@@ -4,7 +4,7 @@
 pub mod indexer;
 pub mod searcher;
 
-pub use indexer::{index, Source};
+pub use indexer::{index, reindex, Source};
 pub use searcher::{Hit, Searcher};
 
 /// The kind of element a vector belongs to.

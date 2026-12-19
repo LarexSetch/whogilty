@@ -288,10 +288,9 @@ async fn start_both(
     // Copied before a backend opens it, so both start with the same content.
     std::fs::copy(&database, after.join(graph::DATABASE))?;
     let start = async |folder: &Path| {
-        let token = graph::new_token();
-        graph::write_backend_config(folder, &token, project.similarity_threshold, &config.models)?;
+        graph::write_backend_config(folder, project.similarity_threshold, &config.models)?;
         let url = docker.start(&config.backend_image, id, folder, stop).await?;
-        Api::isolated(url, token)
+        Api::isolated(url)
     };
     Ok((start(&before).await?, start(&after).await?))
 }
@@ -346,10 +345,9 @@ async fn suggest(
         }
         docker.remove(id, &folder.join("backend.log")).await?;
         let data = folder.join("after");
-        let token = graph::new_token();
-        graph::write_backend_config(&data, &token, threshold, &config.models)?;
+        graph::write_backend_config(&data, threshold, &config.models)?;
         let url = docker.start(&config.backend_image, id, &data, stop).await?;
-        let (used, then) = stop.or(hits(past, &Api::isolated(url, token)?, &project.repo)).await?;
+        let (used, then) = stop.or(hits(past, &Api::isolated(url)?, &project.repo)).await?;
         let is_best = best.as_ref().is_none_or(|best| (then.used, best.then.noise) > (best.then.used, then.noise));
         if used.is_superset(&used_now) && then.are_better_than(&now) && is_best {
             best = Some(Suggestion { threshold, now: now.clone(), then });

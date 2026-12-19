@@ -37,7 +37,7 @@ pub async fn check(config: &Config, agent: &Agent, docker: &Docker) -> bool {
             Ok(api) => api.check().await,
             Err(e) => Err(e),
         };
-        ok &= report(&format!("{}: backend and token", project.name), api.map(|_| project.api_url.clone()));
+        ok &= report(&format!("{}: backend and project", project.name), api.map(|_| project.api_url.clone()));
     }
     ok
 }

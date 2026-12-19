@@ -8,15 +8,17 @@ Retrieving Context, Graph Mutation, Searching Skills and the skill endpoints.
 
 ## Model
 
-* An external model behind an OpenAI-compatible API (`POST <apiUrl>/embeddings`), set in `models.embedding` of the
-  configuration. No model is built in. One request per text.
+* An external model behind an OpenAI-compatible API (`POST <host>/embeddings`): the entry of the kind `embedding` in `models`
+  of the configuration. No model is built in. One request per text.
 * Some models need a role prefix on every text: one for stored text (`passage`), one for a search string (`query`). It
   follows from the name of the model: E5 `passage: ` and `query: `, `nomic-embed-text` `search_document: ` and
   `search_query: `, all others none.
-* A stored text with its prefix is cut to `maxInput` characters, default 1500.
-* The model may be changed at any time; nothing checks or prevents it. Stored vectors are not computed again. Those with
+* A stored text with its prefix is cut to 1500 characters.
+* The model may be changed at any time; nothing checks or prevents it. Stored vectors are not computed again by themselves. Those with
   another number of dimensions are left out of every search, those with the same number give meaningless scores, until
-  the vertex is written again.
+  the vertex is written again or `whogilty reindex` has run.
+* `whogilty reindex` computes the vectors of all vertices of all projects again. A project gets all new vectors or, if the
+  model fails, keeps all old ones. A running server does not see the new vectors until its restart, so it is stopped first.
 * If the model does not answer, searches and writes that need a vector fail with the reason, and nothing is saved for
   them.
 
@@ -34,7 +36,7 @@ the passage prefix of the model:
 
 ```
 source = passage_prefix + join(fields, "\n")
-vector = embed(cut(source, maxInput))
+vector = embed(cut(source, 1500))
 ```
 
 * For a Unit, `update_unit` uses the fields after the update, so an omitted field keeps its old value in the string.

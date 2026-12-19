@@ -7,7 +7,6 @@ import {
   getRun,
   listEvaluations,
   rejectEvaluation,
-  UnauthorizedError,
   type Evaluation,
   type EvaluationAgent,
   type EvaluationRun,
@@ -105,9 +104,7 @@ export class EvaluationsView {
   private runRequest = 0;
 
   constructor(
-    private readonly token: () => string | null,
-    /** Called with every 401. Other errors are shown in the panel. */
-    private readonly onUnauthorized: (error: unknown) => void,
+    private readonly project: () => string | null,
     /** Called with the newest evaluation of a task whenever it was loaded. */
     private readonly onLatest: (taskId: string, latest: EvaluationView) => void,
   ) {
@@ -138,17 +135,17 @@ export class EvaluationsView {
   }
 
   private async refresh(): Promise<void> {
-    const token = this.token();
+    const project = this.project();
     const task = this.task;
-    if (!token || !task || this.refreshing) return;
+    if (!project || !task || this.refreshing) return;
     const session = this.session;
     this.refreshing = true;
     try {
-      const evaluations = await listEvaluations(token, task.id);
+      const evaluations = await listEvaluations(project, task.id);
       const newest = evaluations[0];
-      const latest = newest ? await getEvaluation(token, newest.id) : null;
+      const latest = newest ? await getEvaluation(project, newest.id) : null;
       const openedId = this.opened?.id;
-      const opened = !openedId || openedId === latest?.id ? latest : await getEvaluation(token, openedId);
+      const opened = !openedId || openedId === latest?.id ? latest : await getEvaluation(project, openedId);
       if (session !== this.session) return;
       this.evaluations = evaluations;
       this.loaded = true;
@@ -170,13 +167,13 @@ export class EvaluationsView {
     const task = this.task;
     if (!task || this.startButton.disabled) return;
     const agent = this.agentSelect.value as EvaluationAgent;
-    await this.act((token) => createEvaluation(token, task.id, agent), "Queued.");
+    await this.act((project) => createEvaluation(project, task.id, agent), "Queued.");
   }
 
   private async cancel(): Promise<void> {
     const evaluation = this.opened;
     if (!evaluation || !window.confirm("Cancel this evaluation? What was already spent on it is lost.")) return;
-    await this.act((token) => cancelEvaluation(token, evaluation.id), "Canceled.");
+    await this.act((project) => cancelEvaluation(project, evaluation.id), "Canceled.");
   }
 
   private async approve(): Promise<void> {
@@ -184,26 +181,26 @@ export class EvaluationsView {
     if (!opened || !proposal) return;
     const question = `Apply these changes to the real graph? ${countChanges(proposal)}. A backup of the database is saved before.`;
     if (!window.confirm(question)) return;
-    await this.act((token) => approveEvaluation(token, opened.id), "Approved: the graph is changed.");
+    await this.act((project) => approveEvaluation(project, opened.id), "Approved: the graph is changed.");
   }
 
   private async reject(): Promise<void> {
     const evaluation = this.opened;
     const reason = evaluation && window.prompt("Reject these changes? The graph stays as it is. Reason (may stay empty):", "");
     if (!evaluation || reason === null) return;
-    await this.act((token) => rejectEvaluation(token, evaluation.id, reason), "Rejected.");
+    await this.act((project) => rejectEvaluation(project, evaluation.id, reason), "Rejected.");
   }
 
   /** One change at a time, then the new state. */
-  private async act(action: (token: string) => Promise<unknown>, done: string): Promise<void> {
-    const token = this.token();
-    if (this.busy || !token) return;
+  private async act(action: (project: string) => Promise<unknown>, done: string): Promise<void> {
+    const project = this.project();
+    if (this.busy || !project) return;
     const session = this.session;
     this.busy = true;
     this.setMessage("");
     this.renderPanel();
     try {
-      await action(token);
+      await action(project);
       if (session === this.session) this.setMessage(done);
     } catch (error) {
       if (session === this.session) this.fail(error);
@@ -216,8 +213,7 @@ export class EvaluationsView {
   }
 
   private fail(error: unknown, source = "action"): void {
-    if (error instanceof UnauthorizedError) this.onUnauthorized(error);
-    else this.setMessage((error as Error).message, true, source);
+    this.setMessage((error as Error).message, true, source);
   }
 
   private setMessage(text: string, isError = false, source = "action"): void {
@@ -280,11 +276,11 @@ export class EvaluationsView {
   }
 
   private async openReport(id: string): Promise<void> {
-    const token = this.token();
-    if (!token) return;
+    const project = this.project();
+    if (!project) return;
     const session = this.session;
     try {
-      const evaluation = await getEvaluation(token, id);
+      const evaluation = await getEvaluation(project, id);
       if (session !== this.session) return;
       this.closeReport();
       this.board.hidden = true;
@@ -357,12 +353,12 @@ export class EvaluationsView {
   }
 
   private async loadProposal(evaluation: EvaluationView): Promise<void> {
-    const token = this.token();
-    if (!token) return;
+    const project = this.project();
+    if (!project) return;
     const request = ++this.proposalRequest;
     this.proposalPanel.replaceChildren(element("p", "Loading the proposed changes…", "muted"));
     try {
-      const proposal = await getProposal(token, evaluation.id);
+      const proposal = await getProposal(project, evaluation.id);
       if (request !== this.proposalRequest) return;
       const first = evaluation.runs.find((run) => run.arm === "whogilty");
       const scores = { before: format(first?.score), after: format(lastRunB(evaluation.runs)?.score) };
@@ -372,27 +368,25 @@ export class EvaluationsView {
     } catch (error) {
       if (request !== this.proposalRequest) return;
       this.proposalPanel.replaceChildren(element("p", (error as Error).message, "error"));
-      if (error instanceof UnauthorizedError) this.onUnauthorized(error);
     }
   }
 
   private async loadCalls(): Promise<void> {
-    const token = this.token();
+    const project = this.project();
     const evaluation = this.opened;
     const id = this.runSelect.value;
     const request = ++this.runRequest;
     this.openedCalls = null;
     this.renderCalls();
-    if (!token || !evaluation || !id) return;
+    if (!project || !evaluation || !id) return;
     try {
-      const run = await getRun(token, evaluation.id, id);
+      const run = await getRun(project, evaluation.id, id);
       if (request !== this.runRequest) return;
       this.openedCalls = run.calls;
       this.renderCalls();
     } catch (error) {
       if (request !== this.runRequest) return;
       this.calls.replaceChildren(element("p", (error as Error).message, "error"));
-      if (error instanceof UnauthorizedError) this.onUnauthorized(error);
     }
   }
 

@@ -22,7 +22,7 @@ whogilty-runner replay <project> <ops.json>
 Takes queued evaluations from the backend and repeats their tasks with and without whogilty.
 
 --once                  handle one queued evaluation and exit
---check                 check config, git, Docker, agents and tokens without starting anything
+--check                 check config, git, Docker, agents and projects without starting anything
 --fake-agent <program>  run this program instead of the agent: prompt as stdin, transcript from stdout
 replay                  repeat the queries of earlier evaluations on a copy of the graph with these mutate ops;
                         fails if a result that was used is lost

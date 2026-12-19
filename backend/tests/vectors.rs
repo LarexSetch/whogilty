@@ -217,3 +217,35 @@ fn a_version_3_database_moves_its_vectors_once_and_stays_searchable() {
     drop(project);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Another model: vectors of another length.
+struct OtherModel;
+
+impl Embedder for OtherModel {
+    fn embed(&self, text: &str, role: Role) -> anyhow::Result<Vec<f32>> {
+        let mut vector = WordEmbedder.embed(text, role)?;
+        vector.push(0.0);
+        Ok(vector)
+    }
+}
+
+#[test]
+fn reindex_makes_everything_searchable_with_another_model() {
+    let project = Project::in_memory("p").unwrap();
+    let ops = json!([
+        {"opid": "u", "op": "create_unit", "description": "payments", "bound": ""},
+        {"opid": "f", "op": "replace_file", "id": "src/a.rs", "responsibility": "broken", "bound": ""},
+        {"opid": "d", "op": "replace_doc", "id": "docs/a.md", "summary": "guide"},
+    ]);
+    assert!(project.mutate(&WordEmbedder, ops.as_array().unwrap()).unwrap().err.is_empty());
+    project.put_skill(&WordEmbedder, SKILL, "retry payments", "how").unwrap();
+    let found = |embedder: &dyn Embedder| project.contextualize(embedder, "payments", 0.1).unwrap().items.len();
+    let skills = || project.search_skills(&OtherModel, Some("retry payments"), 0.1).unwrap().len();
+    assert_eq!((found(&WordEmbedder), found(&OtherModel), skills()), (1, 0, 0));
+
+    assert!(project.reindex(&FailingEmbedder).is_err());
+    assert_eq!(found(&WordEmbedder), 1, "a failed run keeps the old vectors");
+
+    assert_eq!(project.reindex(&OtherModel).unwrap(), 4);
+    assert_eq!((found(&WordEmbedder), found(&OtherModel), skills()), (0, 1, 1));
+}

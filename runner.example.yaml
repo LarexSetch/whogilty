@@ -6,13 +6,12 @@ gateway: /path/to/whogilty-mcp
 # Same as `models` in the config of whogilty. The isolated backends run in containers, where a model server on this
 # computer is http://host.docker.internal:<port> and not localhost.
 models:
-  apiUrl: http://host.docker.internal:11434/v1
-  embedding: { model: multilingual-e5-small }
+  - { kind: embedding, host: "http://host.docker.internal:11434/v1", token: "", name: multilingual-e5-small }
 pollSeconds: 10
 projects:
   - name: project-a
     apiUrl: http://localhost:2033
-    apiToken: "replace-with-a-long-random-token"
+    projectName: project-a            # in the config of whogilty; default: name
     repo: /path/to/project-a
     agent: claude                     # or opencode; an evaluation can choose the other one
     model: null                       # null = default of the agent; OpenCode: provider/model
