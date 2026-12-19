@@ -23,8 +23,9 @@ If the agent of a configured project cannot be started, the runner claims nothin
 
 ```yaml
 workDir: string            # outside of every repository
-backendImage: string       # default ghcr.io/larexsetch/whogilty-backend:latest
+backendImage: string       # default ghcr.io/larexsetch/whogilty:latest
 gateway: string            # the whogilty-mcp binary
+models: object            # as in the config of whogilty; apiUrl and embedding.model are required
 pollSeconds: int           # default 10
 projects:
   - name: string           # unique
@@ -285,9 +286,9 @@ The runner never changes the real graph. It sends an accepted proposal with its 
 
 ## Isolated Graph
 
-Every run B, and every request to the Optimizer, starts from the snapshot of the task, in a container of `backendImage` with its own folder, a random token and a random port on `127.0.0.1`. It runs with the user id of the runner, so the embedding model in the image must be readable for that user; this is checked first. The gateway gets the address, `PROJECT_ROOT` = the worktree, `TASK_TOOLS=off` and a structure database outside of the worktree. It has no description or embedding model, so `search_structure` is not available in a run.
+Every run B, and every request to the Optimizer, starts from the snapshot of the task, in a container of `backendImage` with its own folder, a random token and a random port on `127.0.0.1`. It runs with the user id of the runner. The gateway gets the address, `PROJECT_ROOT` = the worktree, `TASK_TOOLS=off` and a structure database outside of the worktree. It has no description or embedding model, so `search_structure` is not available in a run.
 
-The container loads its own embedding model, for which 700 MB of memory are not enough. Plan this next to the real Backend.
+The container uses the external models of `models`. They must be the same as in the real Backend, or the vectors of the snapshot do not match. `localhost` is the container itself there: a model server on the host is `http://host.docker.internal:<port>`.
 
 Containers carry the label `whogilty.evaluation=<evaluation id>`, or the id of a replay. Only these are removed.
 

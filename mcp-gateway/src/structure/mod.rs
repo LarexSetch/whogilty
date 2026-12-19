@@ -26,7 +26,8 @@ use serde_json::Value;
 use crate::config::StructureConfig;
 use database::Database;
 use indexer::{Indexer, Outcome};
-use models::{Describer, Embedder};
+use models::Describer;
+pub use models::{Embedder, ModelError};
 use store::Models;
 use view::{Request, SearchRequest};
 
@@ -142,7 +143,7 @@ impl Project {
 
     fn embedder(&self) -> Result<&Embedder, String> {
         self.embedder.as_ref().ok_or_else(|| {
-            "searching needs an embedding model: EMBEDDING_MODEL is not set for the gateway".to_owned()
+            "searching needs an embedding model: none is configured (EMBEDDING_MODEL of the gateway)".to_owned()
         })
     }
 

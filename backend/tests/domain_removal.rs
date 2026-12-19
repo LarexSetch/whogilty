@@ -5,7 +5,7 @@ mod common;
 
 use common::WordEmbedder;
 use rusqlite::Connection;
-use whogilty_backend::embed::{passage, Embedder};
+use whogilty_backend::embed::{Embedder, Role};
 use whogilty_backend::project::Project;
 use whogilty_backend::store;
 
@@ -98,7 +98,7 @@ fn check_migration_from(version: i64) {
             ("domain", "refund", "Refund"),
             ("domain", "order", "Order"),
         ] {
-            let blob = store::encode_vector(&WordEmbedder.embed(&passage(text)).unwrap());
+            let blob = store::encode_vector(&WordEmbedder.embed(text, Role::Passage).unwrap());
             old.execute("INSERT INTO vectors VALUES (?1, ?2, ?3)", rusqlite::params![target_type, id, blob]).unwrap();
         }
     }

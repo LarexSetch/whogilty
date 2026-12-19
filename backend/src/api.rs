@@ -26,8 +26,7 @@ use crate::skill::{Skill, SkillError};
 use crate::store::{normalize_path, SkillRef};
 use crate::task::{Status, Task, TaskError, TaskRef};
 
-/// Axum allows 2 MB by default; a long run with a reason for every item can be larger. The router
-/// nginx has the same limit for every request (client_max_body_size).
+/// Axum allows 2 MB by default; a long run with a reason for every item can be larger.
 const REPORT_LIMIT: usize = 10 * 1024 * 1024;
 
 pub struct AppState {

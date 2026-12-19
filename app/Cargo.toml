@@ -1,0 +1,21 @@
+[package]
+name = "whogilty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+whogilty-backend = { path = "../backend" }
+whogilty-mcp = { path = "../mcp-gateway" }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

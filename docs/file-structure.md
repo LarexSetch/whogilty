@@ -70,7 +70,7 @@ Searching:  query  -> embedding -> similarity search -> nodes
 ```
 
 ```
-[AI Agent] --stdio/MCP--> [MCP Gateway] --HTTP + token--> [Backend]      existing tools, unchanged
+[AI Agent] --MCP--> [MCP Gateway] --routes of the API + token--> [Backend]      existing tools, unchanged
                                |
                                +--> [Project files]                      read only
                                +--> [Structure database: nodes, descriptions, vectors]
@@ -265,11 +265,15 @@ Two small tables hold the state of the work: `models` (`name`, `fingerprint` of 
 * The schema version is stored. If it differs from the running binary, everything except `descriptions` is rebuilt, so
   blocks are not described again. The embedding model name and passage prefix are stored too; if they differ from the
   configuration, `vectors` is emptied and all nodes become `pending`.
-* Every agent session starts its own gateway, so several processes may use one database: use WAL mode, a busy timeout
+* Every agent session with the stdio program starts its own gateway, so several processes may use one database: use WAL mode, a busy timeout
   and short write transactions. Only one process runs step 4 at a time, held by a lock in the database, so no block is
   described twice. The lock is renewed before every request and expires after twice `MODEL_TIMEOUT`.
 
 ## Configuration
+
+In the application these are `projectRoot`, `structureDatabase` and `models` of the configuration file
+([specs.md](specs.md#configuration)); relative paths there start at the folder of the file. The variables below are for the stdio
+program `whogilty-mcp`.
 
 Only `PROJECT_ROOT` is required. Without it, or with a path that is not an existing folder, the structure tools return an
 error that names the variable; the gateway starts and the existing tools work, so existing installations do not break.

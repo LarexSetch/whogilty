@@ -1,9 +1,41 @@
-# Minimum cosine similarity for contextualize hits. Optional, default 0.35. Applies to all projects.
+# The configuration of whogilty: server, models and databases. Relative paths start at the folder of this file.
+
+# Address and port of the application. 0.0.0.0 = every network interface, 127.0.0.1 = only this computer.
+# The environment variable APP_HOST replaces it.
+appHost: "0.0.0.0:2033"
+
+# Minimum cosine similarity for search hits in the graph. Optional, default 0.35. A useful value depends on the model.
 similarityThreshold: 0.35
 
+# Whether the MCP server offers the task tools. Optional, default true.
+taskTools: true
+
+# External models behind one OpenAI-compatible API: Ollama, llama.cpp, a cloud service, ...
+# From Docker, a server on the host is http://host.docker.internal:<port>.
+models:
+  apiUrl: "http://localhost:11434/v1"
+  apiKey: ""                        # optional
+  timeout: 30                       # seconds for one request
+  # Required. Receives the texts of the graph, and names, signatures and summaries of project files.
+  # You may change it at any time, but vectors of different models do not match: the graph finds its entries again only
+  # after they were written again. The structure of files is indexed again by itself.
+  embedding:
+    model: "multilingual-e5-small"
+    maxInput: 1500                  # characters of one text
+  # Optional: writes descriptions of code for file_structure and search_structure. It RECEIVES SOURCE CODE.
+  # summary:
+  #   model: "qwen2.5-coder:7b"
+  #   concurrency: 2
+  #   language: "English"
+  #   maxInput: 16000
+  #   maxLength: 300
+
 # One entry per API token. The token a client sends selects the project.
-# Relative database paths are resolved against the folder of this config file.
 config:
   - api_token: "replace-with-a-long-random-token"
-    database: "./project-a.sqlite"
     projectName: "project-a"
+    database: "./project-a.sqlite"
+    # Optional: the files of the project on this computer, for file_structure, search_structure and start commits.
+    # projectRoot: "/projects/project-a"
+    # Default: <projectRoot>/.whogilty/database/files-structure.sqlite
+    # structureDatabase: "./project-a.structure.sqlite"

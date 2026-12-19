@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use common::WordEmbedder;
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use whogilty_backend::embed::{passage, Embedder};
+use whogilty_backend::embed::{Embedder, Role};
 use whogilty_backend::mutate::{apply_batch, MutateOutcome};
 use whogilty_backend::project::Project;
 use whogilty_backend::{skill, store};
@@ -19,9 +19,9 @@ const SKILL: &str = "payment-retries";
 struct FailingEmbedder;
 
 impl Embedder for FailingEmbedder {
-    fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
+    fn embed(&self, text: &str, role: Role) -> anyhow::Result<Vec<f32>> {
         anyhow::ensure!(!text.contains("broken"), "no vector for this text");
-        WordEmbedder.embed(text)
+        WordEmbedder.embed(text, role)
     }
 }
 
@@ -48,7 +48,7 @@ fn vector(conn: &Connection, target_type: &str, id: &str) -> Vec<f32> {
 }
 
 fn embedded(text: &str) -> Vec<f32> {
-    WordEmbedder.embed(&passage(text)).unwrap()
+    WordEmbedder.embed(text, Role::Passage).unwrap()
 }
 
 /// Unit (returned id) with src/a.rs and docs/a.md; src/b.rs alone; one skill.

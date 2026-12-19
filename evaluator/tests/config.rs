@@ -39,6 +39,7 @@ projects:
     for part in [
         "workDir must be outside",
         "gateway is not set",
+        "models.embedding.model",
         "pollSeconds",
         "apiUrl",
         "apiToken",

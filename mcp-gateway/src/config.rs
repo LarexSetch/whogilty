@@ -69,7 +69,7 @@ pub fn project_root_from_env() -> Result<PathBuf, String> {
 }
 
 /// Configuration of the structure part. It is separate: the existing tools work without it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StructureConfig {
     /// Canonical path of the project.
     pub root: PathBuf,
@@ -168,15 +168,22 @@ fn endpoints(get: impl Fn(&str) -> Option<String>) -> Result<(Option<Endpoint>, 
             Err("MODEL_API_URL is not set; it is required with SUMMARY_MODEL and EMBEDDING_MODEL".to_owned())
         };
     };
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err(format!("MODEL_API_URL must start with http:// or https://, got '{url}'"));
-    }
+    let url = model_url("MODEL_API_URL", &url)?;
     if no_model {
         return Err("MODEL_API_URL is set without a model: set SUMMARY_MODEL, EMBEDDING_MODEL or both".to_owned());
     }
-    let (url, key) = (url.trim_end_matches('/'), get("MODEL_API_KEY"));
-    let endpoint = |model| Endpoint { url: url.to_owned(), model, key: key.clone() };
+    let key = get("MODEL_API_KEY");
+    let endpoint = |model| Endpoint { url: url.clone(), model, key: key.clone() };
     Ok((summary.map(endpoint), embedding.map(endpoint)))
+}
+
+/// The base address of a model server without a slash at the end. `name` is the setting, for the message.
+pub fn model_url(name: &str, url: &str) -> Result<String, String> {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        Ok(url.trim_end_matches('/').to_owned())
+    } else {
+        Err(format!("{name} must start with http:// or https://, got '{url}'"))
+    }
 }
 
 /// Never guessed from the working directory: a wrong root gives ids that do not match the responsibility graph.

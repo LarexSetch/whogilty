@@ -7,7 +7,7 @@ use anyhow::{anyhow, Context, Result};
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::embed::{self, Embedder};
+use crate::embed::{Embedder, Role};
 use crate::evaluation::{self, Agent, Claim, Evaluation, EvaluationView, RunReport, RunView};
 use crate::mutate::{self, MutateOutcome};
 use crate::proposal::{self, Proposal, ProposalReport};
@@ -62,7 +62,7 @@ impl Project {
     }
 
     pub fn contextualize(&self, embedder: &dyn Embedder, text: &str, threshold: f32) -> Result<UnitContext> {
-        let query_vector = embedder.embed(&embed::query(text)).context("computing query embedding")?;
+        let query_vector = embedder.embed(text, Role::Query).context("computing query embedding")?;
         let hits = self
             .searcher
             .read()
@@ -98,7 +98,7 @@ impl Project {
         let Some(text) = text else {
             return Ok(skill::list(&*self.conn()?)?);
         };
-        let query_vector = embedder.embed(&embed::query(text)).context("computing query embedding")?;
+        let query_vector = embedder.embed(text, Role::Query).context("computing query embedding")?;
         let ids: Vec<String> = self
             .searcher
             .read()
