@@ -8,7 +8,7 @@ Retrieving Context, Graph Mutation, Searching Skills and the skill endpoints.
 
 ## Model
 
-* An external model behind an OpenAI-compatible API (`POST <host>/embeddings`): the entry of the kind `embedding` in `models`
+* An external model behind an OpenAI-compatible API (`POST <host>/embeddings`): `embedding`
   of the configuration. No model is built in. One request per text.
 * Some models need a role prefix on every text: one for stored text (`passage`), one for a search string (`query`). It
   follows from the name of the model: E5 `passage: ` and `query: `, `nomic-embed-text` `search_document: ` and

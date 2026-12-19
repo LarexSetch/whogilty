@@ -764,7 +764,7 @@ impl Runner {
         create_private_dir(&run.graph)?;
         let database = run.graph.join(graph::DATABASE);
         job.stop.or(job.api.download_snapshot(&job.task.id, &database)).await.context("loading the snapshot")?;
-        graph::write_backend_config(&run.graph, job.project.similarity_threshold, &self.config.models)?;
+        graph::write_backend_config(&run.graph, job.project.similarity_threshold, &self.config.embedding)?;
         self.docker.start(&self.config.backend_image, &job.evaluation, &run.graph, job.stop).await
     }
 

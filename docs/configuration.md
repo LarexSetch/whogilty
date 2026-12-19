@@ -13,18 +13,16 @@ APP_HOST=127.0.0.1:2033   # optional, replaces appHost
 appHost: string            # default 127.0.0.1:2033; 0.0.0.0 = every network interface
 similarityThreshold: float # default 0.35; minimum cosine similarity for contextualize and skill search hits
 taskTools: bool            # default true; with false the task tools are neither listed nor callable
-models:                    # exactly one, for the graph and the structure of files
-  - kind: embedding
-    host: string           # base URL of an OpenAI-compatible API
-    token: string|null
-    name: string           # of the model
-config:                    # exactly one entry: the project
-  - projectName: string             # only a label, for the logs and the graph
-    database: string                # everything of the project, also the structure of its files
+projectName: string        # required; only a label, for the logs and the graph
+database: string           # required; everything of the project, also the structure of its files
+embedding:                 # required; the model for the graph and the structure of files
+  host: string             # base URL of an OpenAI-compatible API
+  token: string|null
+  name: string
 ```
 
-Every problem stops the start. `projectRoot` and a model of the kind `summary`, from older versions, are ignored with a
-warning.
+Every problem stops the start. A config of an older version, with the lists `config` and `models`, is refused with a
+message that shows the new format.
 
 ## Example
 
@@ -33,17 +31,15 @@ All settings are explained in [config.example.yaml](../config.example.yaml).
 ```yaml
 appHost: "127.0.0.1:2033"   # address and port; 0.0.0.0:2033 = every network interface
 similarityThreshold: 0.35   # optional; minimum similarity for search hits in the graph
-models:                     # token may be empty
-  - { kind: embedding, host: "http://localhost:11434/v1", token: "", name: "multilingual-e5-small" }
-config:
-  - projectName: "project-a"
-    database: "./project-a.sqlite"                # absolute, or relative to this config file
+projectName: "project-a"
+database: "./project-a.sqlite"                    # absolute, or relative to this config file
+embedding: { host: "http://localhost:11434/v1", token: "", name: "multilingual-e5-small" }   # token may be empty
 ```
 
 ## Project
 
 One whogilty works with one project, so requests do not name it. For another project run another whogilty with its own
-config, database and `appHost`. More than one entry in `config` stops the start.
+config, database and `appHost`.
 
 A database file is created on first start if it does not exist. Restart after changing the config.
 

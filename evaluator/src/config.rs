@@ -11,14 +11,22 @@ use tracing::warn;
 
 const DEFAULT_IMAGE: &str = "ghcr.io/larexsetch/whogilty:latest";
 
-/// No `Debug`: it holds the tokens of the models.
+/// No `Debug`: it holds the token of the model.
 pub struct Config {
     pub work_dir: PathBuf,
     pub backend_image: String,
-    /// `models` of the config of the application, for the isolated backends.
-    pub models: Value,
+    /// The same as in the config of the application, for the isolated backends.
+    pub embedding: Embedding,
     pub poll: Duration,
     pub projects: Vec<Project>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Embedding {
+    pub host: String,
+    pub token: Option<String>,
+    pub name: String,
 }
 
 pub struct Project {
@@ -118,7 +126,9 @@ struct RawConfig {
     /// Of older versions: agents use the MCP server of the isolated backend now.
     gateway: Option<PathBuf>,
     #[serde(default)]
-    models: Value,
+    embedding: Embedding,
+    /// Of older versions, in place of `embedding`.
+    models: Option<Value>,
     poll_seconds: Option<u64>,
     #[serde(default)]
     projects: Vec<RawProject>,
@@ -178,10 +188,13 @@ impl Config {
             warn!("gateway is not used any more, remove it from the config");
         }
         // The application checks the rest, but only after an evaluation was claimed.
-        let is_set = |value: &Value| value.as_str().is_some_and(|v| !v.trim().is_empty());
-        let is_embedding = |m: &Value| m["kind"] == "embedding" && is_set(&m["host"]) && is_set(&m["name"]);
-        let has_model = raw.models.as_array().is_some_and(|models| models.iter().any(is_embedding));
-        problems.check(has_model, "models must have an entry of the kind embedding with host and name");
+        let Embedding { host, name, .. } = &raw.embedding;
+        let has_model = !host.trim().is_empty() && !name.trim().is_empty();
+        if raw.models.is_some() {
+            problems.add("models is not used any more: write its entry as `embedding: {host, token, name}`");
+        } else {
+            problems.check(has_model, "embedding must have a host and a name");
+        }
         let poll_seconds = raw.poll_seconds.unwrap_or(10);
         problems.check(poll_seconds > 0, "pollSeconds must be > 0");
         problems.check(!raw.projects.is_empty(), "projects is empty");
@@ -204,7 +217,7 @@ impl Config {
         Ok(Self {
             work_dir,
             backend_image: raw.backend_image.unwrap_or_else(|| DEFAULT_IMAGE.to_owned()),
-            models: raw.models,
+            embedding: raw.embedding,
             poll: Duration::from_secs(poll_seconds),
             projects,
         })

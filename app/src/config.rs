@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
-use tracing::warn;
 use whogilty_backend::config::{Config as BackendConfig, DEFAULT_SIMILARITY_THRESHOLD};
 
 use crate::model::{model_url, EmbeddingConfig, Endpoint};
@@ -12,7 +11,20 @@ use crate::model::{model_url, EmbeddingConfig, Endpoint};
 /// Only this computer: there is no authentication.
 const DEFAULT_HOST: &str = "127.0.0.1:2033";
 
-/// No `Debug`: it holds the tokens of the models.
+/// Shown for a config of an older version, which had lists of projects and models.
+const NEW_FORMAT: &str = "\
+`config` and `models` are not lists any more: one application is one project with one embedding model. Write instead:
+
+projectName: \"project-a\"
+database: \"./project-a.sqlite\"
+embedding:
+  host: \"http://localhost:11434/v1\"
+  token: \"\"
+  name: \"multilingual-e5-small\"
+
+without `kind`, a summary model and `projectRoot`";
+
+/// No `Debug`: it holds the token of the model.
 pub struct Config {
     /// Address and port to listen on.
     pub host: String,
@@ -28,50 +40,19 @@ struct File {
     app_host: Option<String>,
     similarity_threshold: Option<f32>,
     task_tools: Option<bool>,
-    models: Option<Vec<Model>>,
-    /// Exactly one entry: the application works with one project.
-    config: Vec<Entry>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Entry {
-    database: PathBuf,
     project_name: String,
-    /// Of older versions; the server does not read the project any more.
-    project_root: Option<PathBuf>,
+    database: PathBuf,
+    embedding: Model,
 }
 
-/// Each model has its own server with an OpenAI-compatible API.
+/// The embedding model, on a server with an OpenAI-compatible API.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Model {
-    #[serde(alias = "KIND")]
-    kind: Kind,
     /// The base URL.
-    #[serde(alias = "HOST")]
     host: String,
-    #[serde(alias = "TOKEN")]
     token: Option<String>,
-    #[serde(alias = "NAME")]
     name: String,
-}
-
-#[derive(Clone, Copy, PartialEq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    Embedding,
-    /// Of older versions; agents write the descriptions now.
-    Summary,
-}
-
-impl Kind {
-    fn label(self) -> &'static str {
-        match self {
-            Kind::Embedding => "embedding",
-            Kind::Summary => "summary",
-        }
-    }
 }
 
 impl Config {
@@ -89,26 +70,17 @@ impl Config {
 
     /// Relative paths start at `base`, the folder of the file.
     fn parse(text: &str, base: &Path) -> Result<Self> {
+        let raw: serde_yaml::Value = serde_yaml::from_str(text)?;
+        if raw.get("config").is_some() || raw.get("models").is_some() {
+            bail!("{NEW_FORMAT}");
+        }
+        // From the text again: the errors have line numbers then.
         let file: File = serde_yaml::from_str(text)?;
-        let models = file.models.unwrap_or_default();
-        let embedding = endpoint(&models, Kind::Embedding)?
-            .context("models has no entry of the kind embedding: the graph needs an external embedding model")?;
-        let embedding = EmbeddingConfig::new(embedding);
-        if models.iter().any(|model| model.kind == Kind::Summary) {
-            warn!("the model of the kind summary is not used any more, remove it: agents describe the files");
-        }
-
-        let count = file.config.len();
-        let [entry] = <[Entry; 1]>::try_from(file.config)
-            .map_err(|_| anyhow!("config must have exactly one entry, the project, but it has {count}"))?;
-        let database = std::path::absolute(base.join(entry.database))?;
-        if entry.project_root.is_some() {
-            warn!("projectRoot is not used any more, remove it: `whogilty-runner index` sends the structure of files");
-        }
+        let embedding = EmbeddingConfig::new(endpoint(&file.embedding)?);
         let backend = BackendConfig {
             similarity_threshold: file.similarity_threshold.unwrap_or(DEFAULT_SIMILARITY_THRESHOLD),
-            database,
-            project_name: entry.project_name,
+            database: std::path::absolute(base.join(file.database))?,
+            project_name: file.project_name,
         };
         backend.validate()?;
         Ok(Self {
@@ -120,90 +92,70 @@ impl Config {
     }
 }
 
-/// The only model of this kind.
-fn endpoint(models: &[Model], kind: Kind) -> Result<Option<Endpoint>> {
-    let label = kind.label();
-    let mut models = models.iter().filter(|model| model.kind == kind);
-    let Some(model) = models.next() else { return Ok(None) };
-    if models.next().is_some() {
-        bail!("models has more than one entry of the kind {label}");
-    }
+fn endpoint(model: &Model) -> Result<Endpoint> {
     let name = model.name.trim();
     if name.is_empty() {
-        bail!("the name of the {label} model is empty");
+        bail!("the name of the embedding model is empty");
     }
-    let url = model_url(&format!("host of the {label} model"), model.host.trim()).map_err(|e| anyhow!(e))?;
+    let url = model_url("host of the embedding model", model.host.trim()).map_err(|e| anyhow!(e))?;
     let key = model.token.as_deref().map(str::trim).filter(|token| !token.is_empty());
-    Ok(Some(Endpoint { url, model: name.to_owned(), key: key.map(str::to_owned) }))
+    Ok(Endpoint { url, model: name.to_owned(), key: key.map(str::to_owned) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const MODELS: &str = "models: [{kind: embedding, host: 'http://localhost:1/v1/', token: secret, name: e5}]\n";
+    const PROJECT: &str = "projectName: a\ndatabase: ./a.sqlite\n";
+    const MODEL: &str = "embedding: {host: 'http://localhost:1/v1/', token: secret, name: e5}\n";
 
     fn parse(text: &str) -> Result<Config> {
         Config::parse(text, Path::new(env!("CARGO_MANIFEST_DIR")))
     }
 
-    fn entry(database: &str, name: &str, more: &str) -> String {
-        format!("  - {{database: {database}, projectName: {name}{more}}}\n")
-    }
-
-    fn with(entries: &[String]) -> Result<Config> {
-        parse(&format!("{MODELS}config:\n{}", entries.concat()))
-    }
-
-    fn problem(result: Result<Config>) -> String {
-        format!("{:#}", result.err().expect("the config is invalid"))
+    fn problem(text: &str) -> String {
+        format!("{:#}", parse(text).err().expect("the config is invalid"))
     }
 
     #[test]
     fn defaults_and_relative_paths() {
-        let config = with(&[entry("./a.sqlite", "a", "")]).unwrap();
-        let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let config = parse(&format!("{PROJECT}{MODEL}")).unwrap();
         assert_eq!((config.host.as_str(), config.task_tools), ("127.0.0.1:2033", true));
         assert_eq!(config.backend.similarity_threshold, DEFAULT_SIMILARITY_THRESHOLD);
-        assert_eq!(config.backend.database, base.join("a.sqlite"));
-        assert_eq!((config.embedding.endpoint.url.as_str(), config.embedding.max_input), ("http://localhost:1/v1", 1500));
+        assert_eq!(config.backend.project_name, "a");
+        assert_eq!(config.backend.database, Path::new(env!("CARGO_MANIFEST_DIR")).join("a.sqlite"));
+        let endpoint = &config.embedding.endpoint;
+        assert_eq!((endpoint.url.as_str(), endpoint.model.as_str()), ("http://localhost:1/v1", "e5"));
+        assert_eq!((endpoint.key.as_deref(), config.embedding.max_input), (Some("secret"), 1500));
     }
 
     #[test]
-    fn every_model_has_its_own_server() {
-        let entry = entry("a.sqlite", "a", "");
-        let models = |models: &str| parse(&format!("models: [{models}]\nconfig:\n{entry}"));
-        let embedding = "{kind: embedding, host: 'http://a/v1', token: '', name: e5}";
-        // Upper case works too.
-        let summary = "{KIND: summary, HOST: 'https://b/v1/', TOKEN: secret, NAME: chat}";
-
-        let config = models(&format!("{summary}, {embedding}")).unwrap();
-        let values = |e: &Endpoint| (e.url.clone(), e.model.clone(), e.key.clone());
-        assert_eq!(values(&config.embedding.endpoint), ("http://a/v1".into(), "e5".into(), None));
-
-        assert!(problem(models(summary)).contains("no entry of the kind embedding"));
-        assert!(problem(parse(&format!("config:\n{entry}"))).contains("no entry of the kind embedding"));
-        assert!(problem(models(&format!("{embedding}, {embedding}"))).contains("more than one entry"));
-        assert!(problem(models("{kind: embedding, host: localhost, name: e5}")).contains("http://"));
-        assert!(problem(models("{kind: embedding, host: 'http://x', name: ''}")).contains("name of the embedding"));
-        assert!(models("{kind: embedding, host: 'http://x', name: e5, timeout: 5}").is_err(), "no more settings");
+    fn the_model_is_checked() {
+        let model = |model: &str| format!("{PROJECT}embedding: {model}\n");
+        assert!(parse(&model("{host: 'http://a/v1', token: '', name: e5}")).unwrap().embedding.endpoint.key.is_none());
+        assert!(problem(PROJECT).contains("missing field `embedding`"));
+        assert!(problem(&model("{host: localhost, name: e5}")).contains("http://"));
+        assert!(problem(&model("{host: 'http://x', name: ''}")).contains("name of the embedding"));
+        assert!(problem(&model("{host: 'http://x', name: e5, timeout: 5}")).contains("timeout"), "no more settings");
     }
 
     #[test]
-    fn there_is_exactly_one_project() {
-        let entry = |database, name| entry(database, name, "");
-        assert!(with(&[entry("a.sqlite", "a")]).is_ok());
-        let two = problem(with(&[entry("a.sqlite", "a"), entry("b.sqlite", "b")]));
-        assert!(two.contains("exactly one entry") && two.contains("has 2"), "{two}");
-        assert!(problem(parse(&format!("{MODELS}config: []"))).contains("exactly one entry"));
-        assert!(problem(with(&[entry("a.sqlite", "' '")])).contains("projectName is empty"));
+    fn the_project_is_required() {
+        assert!(problem(MODEL).contains("missing field `projectName`"));
+        assert!(problem(&format!("projectName: a\n{MODEL}")).contains("missing field `database`"));
+        assert!(problem(&format!("projectName: ' '\ndatabase: a.sqlite\n{MODEL}")).contains("projectName is empty"));
     }
 
     #[test]
-    fn settings_of_older_versions() {
-        assert!(with(&[entry("a.sqlite", "a", ", projectRoot: /no/such")]).is_ok(), "only a warning");
-        let entry = entry("a.sqlite", "a", ", structureDatabase: s.sqlite");
-        assert!(problem(with(&[entry])).contains("structureDatabase"));
+    fn an_older_config_shows_the_new_format() {
+        let project = "config: [{projectName: a, database: a.sqlite}]\n";
+        let models = "models: [{kind: embedding, host: 'http://x', token: secret, name: e5}]\n";
+        for old in [format!("{models}{project}"), format!("{MODEL}{project}"), format!("{PROJECT}{models}")] {
+            let problem = problem(&old);
+            assert!(problem.contains("not lists any more") && !problem.contains("secret"), "{problem}");
+        }
+        let shown = NEW_FORMAT.split("\n\n").nth(1).unwrap();
+        assert!(parse(shown).is_ok(), "what the message shows works");
     }
 
     #[test]

@@ -33,7 +33,7 @@ If the agent of a configured project cannot be started, the runner claims nothin
 ```yaml
 workDir: string            # outside of every repository
 backendImage: string       # default ghcr.io/larexsetch/whogilty:latest
-models: [object]          # as in the config of whogilty; an entry of the kind embedding is required
+embedding: {host: string, token: string|null, name: string}   # as in the config of whogilty
 pollSeconds: int           # default 10
 projects:
   - name: string           # unique
@@ -295,7 +295,7 @@ The runner never changes the real graph. It sends an accepted proposal with its 
 
 Every run B, and every request to the Optimizer, starts from the snapshot of the task, in a container of `backendImage` with its own folder and a random port on `127.0.0.1`. It runs with the user id of the runner. The agent connects to `/mcp` of this container, with `taskTools: false`. The structure of files is the one from the start of the task too, so its lines get old where run B changes files; tasks started before the server stored it have none.
 
-The container uses the external models of `models`. They must be the same as in the real Backend, or the vectors of the snapshot do not match. `localhost` is the container itself there: a model server on the host is `http://host.docker.internal:<port>`.
+The container uses the model of `embedding`. It must be the same as in the real Backend, or the vectors of the snapshot do not match. `localhost` is the container itself there: a model server on the host is `http://host.docker.internal:<port>`.
 
 Containers carry the label `whogilty.evaluation=<evaluation id>`, or the id of a replay. Only these are removed.
 

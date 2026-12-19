@@ -2,10 +2,9 @@
 # Relative paths start at the folder of this file.
 workDir: /home/me/.whogilty-runs      # outside of every repository
 backendImage: ghcr.io/larexsetch/whogilty:latest
-# Same as `models` in the config of whogilty. The isolated backends run in containers, where a model server on this
+# Same as `embedding` in the config of whogilty. The isolated backends run in containers, where a model server on this
 # computer is http://host.docker.internal:<port> and not localhost.
-models:
-  - { kind: embedding, host: "http://host.docker.internal:11434/v1", token: "", name: multilingual-e5-small }
+embedding: { host: "http://host.docker.internal:11434/v1", token: "", name: multilingual-e5-small }
 pollSeconds: 10
 projects:
   - name: project-a

@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::process::Command;
 
+use crate::config::Embedding;
 use crate::process::{self, capture, End, Stop};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -113,15 +114,16 @@ impl Docker {
     }
 }
 
-/// The config of the isolated backend: one project, and the models of the real one.
-pub fn write_backend_config(folder: &Path, similarity_threshold: f64, models: &Value) -> Result<()> {
+/// The config of the isolated backend, with the embedding model of the real one.
+pub fn write_backend_config(folder: &Path, similarity_threshold: f64, embedding: &Embedding) -> Result<()> {
     let config = json!({
         "appHost": "0.0.0.0:2033",
         "similarityThreshold": similarity_threshold,
         // The agent must not see that it works on a task of whogilty.
         "taskTools": false,
-        "models": models,
-        "config": [{"database": format!("./{DATABASE}"), "projectName": "evaluation"}],
+        "projectName": "evaluation",
+        "database": format!("./{DATABASE}"),
+        "embedding": embedding,
     });
     Ok(std::fs::write(folder.join("config.yaml"), serde_yaml::to_string(&config)?)?)
 }

@@ -1,4 +1,4 @@
-# The configuration of whogilty: server, models and the project. Relative paths start at the folder of this file.
+# The configuration of whogilty: one application is one project. Relative paths start at the folder of this file.
 
 # Address and port of the application. 127.0.0.1 = only this computer, 0.0.0.0 = every network interface.
 # There is NO authentication: everyone who can reach the address can read and change the project.
@@ -11,26 +11,19 @@ similarityThreshold: 0.35
 # Whether the MCP server offers the task tools. Optional, default true.
 taskTools: true
 
-# The external embedding model, exactly one.
-#   kind:  embedding
-#   host:  base URL of an OpenAI-compatible API: Ollama, llama.cpp, a cloud service, ...
-#          From Docker, a server on this computer is http://host.docker.internal:<port>.
-#   token: may be empty for a local server
-#   name:  of the model
-models:
-  # Receives the texts of the graph, and names, signatures and descriptions of project files.
-  # You may change it at any time. Then stop the server and run `whogilty reindex`: vectors of different models do not match.
-  - kind: embedding
-    host: "http://localhost:11434/v1"
-    token: ""
-    name: "multilingual-e5-small"
+# The project. For another project run another whogilty, with its own config and appHost.
+# projectName is only a label, for the logs and the graph.
+projectName: "project-a"
+# Everything of the project: graph, skills, tasks, evaluations and the structure of its files.
+# The server never reads the files of the project: `whogilty-runner index` sends their structure.
+database: "./project-a.sqlite"
 
-# The project: exactly one entry. For another project run another whogilty, with its own config and port.
-# projectName is only a label, for the logs.
-config:
-  - projectName: "project-a"
-    # Everything of the project: graph, skills, tasks, evaluations and the structure of its files.
-    database: "./project-a.sqlite"
-
-# The server never reads the files of the project. `whogilty-runner index` sends their structure, see
-# docs/file-structure.md.
+# The external embedding model. It receives the texts of the graph, and names, signatures and descriptions of project
+# files. After a change stop the server and run `whogilty reindex`: vectors of different models do not match.
+embedding:
+  # Base URL of an OpenAI-compatible API: Ollama, llama.cpp, a cloud service, ...
+  # From Docker, a server on this computer is http://host.docker.internal:<port>.
+  host: "http://localhost:11434/v1"
+  # May be empty for a local server.
+  token: ""
+  name: "multilingual-e5-small"

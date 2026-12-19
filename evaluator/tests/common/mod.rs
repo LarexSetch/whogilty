@@ -196,7 +196,7 @@ impl World {
     /// The config as text, with more lines for the project.
     pub fn config(&self, more: &str) -> String {
         format!(
-            "workDir: ./runs\nmodels: [{{kind: embedding, host: 'http://model', name: e5}}]\nprojects:\n  - name: test\n    apiUrl: {}/\n    \
+            "workDir: ./runs\nembedding: {{host: 'http://model', name: e5}}\nprojects:\n  - name: test\n    apiUrl: {}/\n    \
              repo: ./repo\n    agent: claude\n    instructions: {{default: ./default.md, whogilty: ./whogilty.md}}\n{more}",
             self.url
         )

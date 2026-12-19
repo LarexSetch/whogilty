@@ -37,9 +37,9 @@ fn app(name: &str) -> App {
     let folder = std::env::temp_dir().join(format!("whogilty-app-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let text = "
-models: [{kind: embedding, host: 'http://127.0.0.1:1', name: e5}]
-config:
-  - {database: a.sqlite, projectName: a}
+projectName: a
+database: a.sqlite
+embedding: {host: 'http://127.0.0.1:1', name: e5}
 "
     .to_owned();
     let file = folder.join("config.yaml");

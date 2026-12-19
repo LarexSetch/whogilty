@@ -39,7 +39,7 @@ projects:
     let error = error.to_string();
     for part in [
         "workDir must be outside",
-        "models must have an entry",
+        "embedding must have a host and a name",
         "pollSeconds",
         "apiUrl",
         "repo must be the root",
@@ -56,6 +56,14 @@ projects:
     ] {
         assert!(error.contains(part), "'{part}' is missing in:\n{error}");
     }
+}
+
+#[tokio::test]
+async fn the_old_list_of_models_is_explained() {
+    let world = World::new().await;
+    let text = world.config("").replace("embedding: {", "models: [{kind: embedding, ").replace("name: e5}", "name: e5}]");
+    let Err(error) = Config::parse(&text, &world.dir.0) else { panic!("the config is invalid") };
+    assert!(error.to_string().contains("write its entry as `embedding"), "{error}");
 }
 
 #[test]
