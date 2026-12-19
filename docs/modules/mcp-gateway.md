@@ -42,7 +42,7 @@ The structure part has its own variables, of which only `PROJECT_ROOT` is requir
 * list_tasks (`GET /api/task`) - list the tasks, newest first; input {status?}
 * get_task (`GET /api/task/{id}`) - get a task with its description; input {id}
 * create_task (`POST /api/task`) - create a task; input {title,description}
-* set_task_status (`POST /api/task/{id}/status`) - move a task to the next status; input {id,status}. Call it with `progress` before the first change. See [Start Commit](#start-commit)
+* set_task_status (`POST /api/task/{id}/status`) - move a task to the next status; input {id,status}. Call it with `progress` before the first change and with `done` after the last one. See [Start Commit](#start-commit)
 * file_structure (no Backend call) - see what is inside known files and documents, with line numbers, and zoom deeper; with a query, search inside them. Call before reading a whole file
 * search_structure (no Backend call) - find a place in the source code and documents of the project by meaning. Call when the file is not known. Needs an embedding model
 

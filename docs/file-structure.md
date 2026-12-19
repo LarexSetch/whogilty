@@ -148,7 +148,7 @@ Every block gets a `summary`. A model writes it if one is configured.
 * **No model configured**: the summary is the first sentence of `comment`, otherwise `signature`; for a Markdown block,
   its first sentence. It is cut to 300 characters. Everything else works the same.
 * **Privacy**: the description model receives source code. Nothing is sent to it unless `SUMMARY_HOST` and `SUMMARY_NAME` are set, and
-  only files that pass the rules in Indexing are sent. The README must say this next to the variable.
+  only files that pass the rules in Indexing are sent. The documentation must say this next to the variable.
 
 Every block is described on its own, in its own request. It never waits for the summary of its parent or children, so
 blocks are described in any order and a changed method does not cause its class to be described again.
@@ -289,7 +289,7 @@ or indexes a whole home folder.
 | Variable                   | Default                                                    | Description                                          |
 |----------------------------|------------------------------------------------------------|------------------------------------------------------|
 | `PROJECT_ROOT`             | required                                                   | Absolute path of the project that source ids refer to |
-| `DATABASE`                 | `<project root>/.whogilty/database/files-structure.sqlite` | Structure database                                   |
+| `DATABASE`                 | `<project root>/.whogilty/database/files-structure.sqlite` | Structure database: a file path or `sqlite://<path>` |
 | `EMBEDDING_HOST`           | empty: no search                                           | Base URL of the server of the embedding model, for example `http://localhost:11434/v1`. The model receives paths, names, signatures and summaries, not the full source code |
 | `EMBEDDING_NAME`           | empty                                                      | Name of the embedding model; required with the host  |
 | `EMBEDDING_TOKEN`          | empty                                                      | Token; usually not needed for a local server         |

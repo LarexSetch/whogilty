@@ -48,6 +48,19 @@ One program, `whogilty`, with separate modules. It listens on one address and ro
 | `/mcp`            | MCP Gateway  | `mcp-gateway/`  |
 | `/`               | Graph UI     | `ui/`           |
 
+```
+                           whogilty, one process on APP_HOST (127.0.0.1:2033)
+[AI Agent] --HTTP/MCP-->  /mcp --> [MCP server] --> [Project files], [Project database: structure of files]
+                                       |
+                                       v
+[Browser]  ------------>  /api --> [Backend] --> [Project database (SQLite): everything else]
+           ------------>  /    --> [Graph UI, inside the binary]
+
+[MCP server], [Backend] --HTTP--> [External models: embeddings, descriptions (optional)]
+```
+
+One database is one project: the graph, skills, tasks, evaluations and the structure of its files. One instance serves several projects, which requests select by name.
+
 * Application (`app/`) - reads the configuration, creates the modules and their router. It is the only part that knows all modules
 * MCP Gateway - calls the Backend through its routes inside the process, with the project of the request. It also parses, stores and searches the structure of project files on its own ([file-structure.md](file-structure.md)); this never goes to the Backend. The same module is also a separate stdio program, `whogilty-mcp`, which runs next to the agent and calls the Backend over HTTP
 * Graph UI - TypeScript, built by the build of the application and kept inside the binary
@@ -60,4 +73,10 @@ The modules and the configuration are described separately:
 * [modules/backend.md](modules/backend.md) - requirements of the Backend
 * [modules/mcp-gateway.md](modules/mcp-gateway.md) - requirements of the MCP Gateway, its tools and the variables of the stdio program
 * [modules/graph-ui.md](modules/graph-ui.md) - requirements of the Graph UI, its pages and the setting of its dev server
-* [configuration.md](configuration.md) - the configuration file of the application
+* [configuration.md](configuration.md) - the configuration file of the application, privacy, change of the embedding model
+
+Guides:
+
+* [connecting-agents.md](connecting-agents.md) - connecting an AI agent over HTTP or stdio, instructions for the agent
+* [deployment.md](deployment.md) - running with Docker, data and backups, upgrading from older versions
+* [development.md](development.md) - tests and releases

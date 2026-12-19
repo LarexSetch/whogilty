@@ -2,7 +2,14 @@
 
 `whogilty-runner` (crate `evaluator/`) is a program on the host, next to the source. It takes queued [evaluations](domains/evaluation.md) from the Backend and repeats the task twice, each time in an equal and isolated place: run A (`default`) without whogilty, then run B (`whogilty`) with a copy of the graph from the start of the task.
 
-It needs git and Docker, and runs on Linux and macOS.
+It needs git and Docker, and runs on Linux and macOS. Every run, its scoring and every proposal cost money: see `maxBudgetUsd` and `maxIterations`. It is built from source:
+
+```bash
+cargo build --release -p whogilty-runner
+cp runner.example.yaml runner.yaml          # set paths, models and commands; git ignores this file
+target/release/whogilty-runner --check      # RUNNER_CONFIG selects another file
+target/release/whogilty-runner replay <project> <ops.json>   # would this graph change hide results that were used?
+```
 
 > **Status:** worktrees, the isolated graph, the status flow and the adapter for Claude work. The adapter for OpenCode is written but **not verified** with a real OpenCode. Search results are scored and both runs are compared. If only the score is too low, an Optimizer proposes graph changes and run B is repeated with them. Changes that help wait in `review` until a person [approves or rejects](domains/evaluation.md#approval) them in the UI.
 
