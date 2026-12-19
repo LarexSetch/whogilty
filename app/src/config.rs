@@ -40,7 +40,6 @@ struct Entry {
     database: PathBuf,
     project_name: String,
     project_root: Option<PathBuf>,
-    structure_database: Option<PathBuf>,
 }
 
 /// Each model has its own server with an OpenAI-compatible API.
@@ -99,26 +98,24 @@ impl Config {
         let mut structures = Vec::new();
         let mut projects = Vec::new();
         for entry in file.config {
+            let database = std::path::absolute(base.join(entry.database))?;
             let root = project_root(entry.project_root.map(|root| base.join(root)), &entry.project_name);
             structures.push(root.map(|root| StructureConfig {
                 root,
-                database: entry.structure_database.map(|path| base.join(path)),
+                // The same file: one database is one project.
+                database: Some(database.clone()),
                 summary_max_length: SUMMARY_MAX_LENGTH,
                 model_timeout: MODEL_TIMEOUT,
                 summary: summary.clone(),
                 embedding: Some(embedding.clone()),
             }));
-            projects.push(ProjectConfig {
-                database: std::path::absolute(base.join(entry.database))?,
-                project_name: entry.project_name,
-            });
+            projects.push(ProjectConfig { database, project_name: entry.project_name });
         }
         let backend = BackendConfig {
             similarity_threshold: file.similarity_threshold.unwrap_or(DEFAULT_SIMILARITY_THRESHOLD),
             config: projects,
         };
         backend.validate()?;
-        check_structures(&structures)?;
         Ok(Self {
             host: file.app_host.unwrap_or_else(|| DEFAULT_HOST.to_owned()),
             task_tools: file.task_tools.unwrap_or(true),
@@ -155,22 +152,6 @@ fn project_root(path: Option<PathBuf>, project: &str) -> Result<PathBuf, String>
         .ok_or_else(|| format!("projectRoot of '{project}' is not an existing folder on the server: {}", path.display()))
 }
 
-/// The server has one connection for each root, and one database holds the files of one root.
-fn check_structures(structures: &[Result<StructureConfig, String>]) -> Result<()> {
-    let known: Vec<&StructureConfig> = structures.iter().flatten().collect();
-    for (i, a) in known.iter().enumerate() {
-        for b in &known[..i] {
-            if a.root == b.root && a.database != b.database {
-                bail!("projectRoot {} is used with two different values of structureDatabase", a.root.display());
-            }
-            if a.root != b.root && a.database.is_some() && a.database == b.database {
-                bail!("structureDatabase of {} and {} must not be the same", a.root.display(), b.root.display());
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,14 +176,14 @@ mod tests {
 
     #[test]
     fn defaults_and_relative_paths() {
-        let config = with(&[entry("./a.sqlite", "a", ", projectRoot: ., structureDatabase: s.sqlite")]).unwrap();
+        let config = with(&[entry("./a.sqlite", "a", ", projectRoot: .")]).unwrap();
         let base = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!((config.host.as_str(), config.task_tools), ("127.0.0.1:2033", true));
         assert_eq!(config.backend.similarity_threshold, DEFAULT_SIMILARITY_THRESHOLD);
         assert_eq!(config.backend.config[0].database, base.join("a.sqlite"));
         assert_eq!((config.embedding.endpoint.url.as_str(), config.embedding.max_input), ("http://localhost:1/v1", 1500));
         let structure = config.structures[0].as_ref().unwrap();
-        assert_eq!((&structure.root, &structure.database), (&base.to_owned(), &Some(base.join("s.sqlite"))));
+        assert_eq!((&structure.root, &structure.database), (&base.to_owned(), &Some(base.join("a.sqlite"))));
         assert!(structure.summary.is_none() && structure.embedding.is_some());
     }
 
@@ -247,12 +228,9 @@ mod tests {
     }
 
     #[test]
-    fn structure_databases_belong_to_one_root() {
-        let a = entry("a.sqlite", "a", ", projectRoot: src, structureDatabase: s.sqlite");
-        let b = entry("b.sqlite", "b", ", projectRoot: ., structureDatabase: s.sqlite");
-        assert!(problem(with(&[a.clone(), b])).contains("must not be the same"));
-        let c = entry("b.sqlite", "b", ", projectRoot: src");
-        assert!(problem(with(&[a, c])).contains("two different values"));
+    fn the_structure_has_no_database_of_its_own() {
+        let entry = entry("a.sqlite", "a", ", projectRoot: ., structureDatabase: s.sqlite");
+        assert!(problem(with(&[entry])).contains("structureDatabase"));
     }
 
     #[test]

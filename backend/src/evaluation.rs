@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::store::rows;
+use crate::store::{self, rows};
 use crate::task::{self, Task, TaskError, NOW};
 
 /// The longest lease a runner can ask for at once.
@@ -211,7 +211,7 @@ pub struct ToolItem {
 
 /// Queues an evaluation of a finished task and returns its id.
 pub fn create(conn: &Connection, task_id: &str, agent: Option<Agent>) -> Result<String, TaskError> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = store::begin(conn)?;
     let task = task::get(&tx, task_id)?;
     let missing = if task.status != task::Status::Done {
         Some("is not done")
@@ -299,7 +299,7 @@ pub fn fail_expired(conn: &Connection) -> Result<(), TaskError> {
 /// Moves the oldest queued evaluation to `running` and gives it to the caller.
 pub fn claim(conn: &Connection, lease_seconds: i64) -> Result<Option<Claim>, TaskError> {
     let lease = lease_modifier(lease_seconds)?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = store::begin(conn)?;
     let id: Option<String> = tx
         .query_row(
             &format!(
@@ -321,7 +321,7 @@ pub fn claim(conn: &Connection, lease_seconds: i64) -> Result<Option<Claim>, Tas
 
 pub fn renew_lease(conn: &Connection, id: &str, lease_seconds: i64) -> Result<(), TaskError> {
     let lease = lease_modifier(lease_seconds)?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = store::begin(conn)?;
     get_claimed(&tx, id)?;
     tx.execute(
         &format!("UPDATE evaluations SET lease_until = {} WHERE id = ?1", lease_end("?2")),
@@ -342,7 +342,7 @@ pub fn set_status(
     if let Some(settings) = settings {
         check_object("settings", settings)?;
     }
-    let tx = conn.unchecked_transaction()?;
+    let tx = store::begin(conn)?;
     let status = check_change(&tx, id, next)?;
     if status == Status::Queued && next == Status::Running {
         return Err(TaskError::Conflict(format!("evaluation '{id}' is queued: it starts only by a claim")));
@@ -395,7 +395,7 @@ pub fn put_run(conn: &Connection, evaluation_id: &str, run_id: &str, report: &Ru
     // One spelling per id, so a repeated report always finds the run it replaces.
     let run_id = parse_run_id(run_id)?;
     validate_report(report)?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = store::begin(conn)?;
     get_claimed(&tx, evaluation_id)?;
     let owner: Option<String> = tx
         .query_row("SELECT evaluation_id FROM evaluation_runs WHERE id = ?1", [&run_id], |r| r.get(0))

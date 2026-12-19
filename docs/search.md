@@ -48,4 +48,4 @@ Brute-force cosine similarity, without a vector database or an SQLite extension:
 ## Where the Vectors Are
 
 * Backend: all vectors of a project are searched in one in-memory copy of the table, reloaded after every write.
-* Gateway: vectors are read from the structure database for each search and not kept in memory.
+* Gateway: vectors are read from the table `structure_vectors` for each search and not kept in memory.

@@ -198,7 +198,7 @@ pub fn list(conn: &Connection, status: Option<Status>) -> Result<Vec<TaskRef>, T
 /// Replaces title and description while the task is not started.
 pub fn update(conn: &Connection, id: &str, title: &str, description: &str) -> Result<(), TaskError> {
     validate_fields(title, description)?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = store::begin(conn)?;
     let status = get(&tx, id)?.status;
     if !status.is_editable() {
         return Err(TaskError::Conflict(format!(
@@ -260,7 +260,7 @@ pub fn set_status(
 /// Sets or corrects the start commit of a started task.
 pub fn set_commit(conn: &Connection, id: &str, commit: &str) -> Result<(), TaskError> {
     let commit = parse_commit(commit)?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = store::begin(conn)?;
     let status = get(&tx, id)?.status;
     if !status.is_started() {
         return Err(TaskError::Conflict(format!(
@@ -287,7 +287,7 @@ pub fn snapshot(conn: &Connection, id: &str, snapshots: Option<&Path>) -> Result
 
 /// Removes the task and its snapshot. An unknown id is not an error.
 pub fn delete(conn: &Connection, id: &str, snapshots: Option<&Path>) -> Result<(), TaskError> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = store::begin(conn)?;
     let known = tx.execute("DELETE FROM tasks WHERE id = ?1", [id])? > 0;
     if let (true, Some(folder)) = (known, snapshots) {
         store::remove_file_if_exists(&snapshot_file(folder, id))

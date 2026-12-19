@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::embed::Embedder;
 use crate::search::{self, Source};
-use crate::store::{rows, skill_ref_row, SkillRef};
+use crate::store::{self, rows, skill_ref_row, SkillRef};
 
 pub const ID_MIN_LEN: usize = 10;
 pub const ID_MAX_LEN: usize = 200;
@@ -81,7 +81,7 @@ pub fn validate_fields(description: Option<&str>, explanation: Option<&str>) -> 
 pub fn put(conn: &Connection, embedder: &dyn Embedder, id: &str, description: &str, explanation: &str) -> Result<(), SkillError> {
     validate_id(id)?;
     validate_fields(Some(description), Some(explanation))?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = store::begin(conn)?;
     // An upsert, not INSERT OR REPLACE: replacing the row would cascade-delete its links.
     tx.execute(
         "INSERT INTO skills (id, description, explanation) VALUES (?1, ?2, ?3)

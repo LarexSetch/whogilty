@@ -18,4 +18,5 @@ whogilty-backend = { path = "../backend" }
 whogilty-mcp = { path = "../mcp-gateway" }
 
 [dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
 tower = { version = "0.5", features = ["util"] }

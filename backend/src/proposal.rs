@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 use anyhow::{anyhow, Context};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -47,7 +47,7 @@ pub struct Entry {
 /// Saves the proposal with the current values of everything it changes. Sending it again replaces it.
 pub fn put(conn: &Connection, evaluation_id: &str, report: &ProposalReport) -> Result<(), TaskError> {
     let ops = check(report)?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = store::begin(conn)?;
     evaluation::get_claimed(&tx, evaluation_id)?;
     let (before, units) = current_values(&tx, &ops)?;
     let json = |value: serde_json::Result<String>| value.context("writing the proposal as JSON");
@@ -107,7 +107,7 @@ pub fn approve(
 
 fn apply(conn: &mut Connection, embedder: &dyn Embedder, evaluation_id: &str, ops: &[Value]) -> Result<(), TaskError> {
     // Without a commit everything is rolled back.
-    let mut tx = conn.transaction()?;
+    let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let failed = mutate::apply_ops(&mut tx, embedder, ops)?.err;
     if !failed.is_empty() {
         let failed: Vec<String> = failed.into_iter().map(|e| format!("{}: {}", e.opid, e.msg)).collect();

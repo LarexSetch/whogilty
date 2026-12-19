@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{anyhow, bail, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -177,7 +177,7 @@ impl Created {
 /// order. Never fails because of a single op: op errors are collected in `err`. Fails only on
 /// database errors outside the ops (begin/commit).
 pub fn apply_batch(conn: &mut Connection, embedder: &dyn Embedder, ops: &[Value]) -> Result<MutateOutcome> {
-    let mut tx = conn.transaction()?;
+    let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let outcome = apply_ops(&mut tx, embedder, ops)?;
     tx.commit()?;
     Ok(outcome)

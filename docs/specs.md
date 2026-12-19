@@ -391,9 +391,8 @@ models:                    # at most one of each kind
     name: string           # of the model
 config:
   - projectName: string             # unique
-    database: string                # unique
+    database: string                # unique; everything of the project, also the structure of its files
     projectRoot: string|null        # files of the project on the server
-    structureDatabase: string|null  # default <projectRoot>/.whogilty/database/files-structure.sqlite
 ```
 
 A missing or wrong `projectRoot` disables only the structure tools and the start commit of that project. Every other problem stops the start.
@@ -403,7 +402,7 @@ A missing or wrong `projectRoot` disables only the structure tools and the start
 ## MCP Gateway Requirements
 
 * Thin adapter implementing interaction with the Backend API, written in Rust. For the responsibility graph it is stateless
-* Its only state is the structure of project files, kept in its own SQLite database, see [file-structure.md](file-structure.md). A failure of this part never affects the other tools
+* Its only state is the structure of project files, kept in the tables `structure_*` of the project database, or by the stdio program in an SQLite database of its own, see [file-structure.md](file-structure.md#database). A failure of this part never affects the other tools
 * Streamable HTTP at `/mcp`: every POST is one JSON-RPC message with a plain JSON answer, 202 for a notification. No sessions and no stream, so GET and DELETE are 405. `/mcp?project=<projectName>` selects the project, as for the Backend. 403 for an `Origin` of another host, 400 for an unknown `MCP-Protocol-Version`
 * Also stdio, as the program `whogilty-mcp` on the side of the agent; it logs strictly to stderr
 * Returns backend answers as compact JSON (no indentation) to save agent tokens

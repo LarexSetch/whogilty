@@ -10,32 +10,31 @@ use uuid::Uuid;
 
 use super::model::{check_node, Kind, Position, SourceType};
 
-/// The database is derived from the files, so a different version is not migrated but built again.
-/// Only `descriptions` are kept: they cost requests to a model, and their key does not depend on the schema.
-const SCHEMA_VERSION: i64 = 2;
+/// The structure is derived from the files, so a different version is not migrated but built again.
+/// Only `structure_descriptions` are kept: they cost requests to a model, and their key does not depend on the schema.
+/// `scripts/merge_databases.py` writes this version: change both together.
+const SCHEMA_VERSION: i64 = 3;
 
-/// Marks our databases ("whgl"), so `DATABASE` pointing to another one never deletes its tables.
-const APPLICATION_ID: i64 = 0x7768_676c;
+/// Marks databases of older versions ("whgl"), which held only the structure, in tables without a prefix.
+const OLD_APPLICATION_ID: i64 = 0x7768_676c;
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+/// The backend keeps the database locked while it waits for the vectors of a batch.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// In the application these tables are in the project database, next to those of the backend. So every name has the
+/// prefix `structure_`, and the version is not `user_version`, which belongs to the backend.
 const SCHEMA: &str = "
-DROP TABLE IF EXISTS vectors;
-DROP TABLE IF EXISTS nodes;
-DROP TABLE IF EXISTS files;
-DROP TABLE IF EXISTS models;
-DROP TABLE IF EXISTS background;
-CREATE TABLE files (
+CREATE TABLE structure_files (
     path  TEXT PRIMARY KEY,
     size  INTEGER NOT NULL,
     mtime INTEGER NOT NULL,
     hash  TEXT NOT NULL
 );
-CREATE TABLE nodes (
+CREATE TABLE structure_nodes (
     id          TEXT PRIMARY KEY,
     parent_id   TEXT,
     source_type TEXT NOT NULL,
-    source_id   TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,
+    source_id   TEXT NOT NULL REFERENCES structure_files(path) ON DELETE CASCADE,
     kind        TEXT NOT NULL,
     offset      INTEGER NOT NULL,
     length      INTEGER NOT NULL,
@@ -46,26 +45,51 @@ CREATE TABLE nodes (
     described   INTEGER NOT NULL,
     embedded    INTEGER NOT NULL
 );
-CREATE INDEX nodes_source_id ON nodes(source_id);
-CREATE INDEX nodes_parent_id ON nodes(parent_id);
-CREATE INDEX nodes_progress ON nodes(described, embedded);
-CREATE TABLE IF NOT EXISTS descriptions (
+CREATE INDEX structure_nodes_source_id ON structure_nodes(source_id);
+CREATE INDEX structure_nodes_parent_id ON structure_nodes(parent_id);
+CREATE INDEX structure_nodes_progress ON structure_nodes(described, embedded);
+CREATE TABLE IF NOT EXISTS structure_descriptions (
     hash    TEXT PRIMARY KEY,
     summary TEXT NOT NULL
 );
-CREATE TABLE vectors (
-    node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+CREATE TABLE structure_vectors (
+    node_id TEXT PRIMARY KEY REFERENCES structure_nodes(id) ON DELETE CASCADE,
     vector  BLOB NOT NULL
 );
-CREATE TABLE models (
+CREATE TABLE structure_models (
     name        TEXT PRIMARY KEY,
     fingerprint TEXT NOT NULL
 );
-CREATE TABLE background (
+CREATE TABLE structure_background (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     owner   TEXT NOT NULL,
     expires INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS structure_version (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    version INTEGER NOT NULL
+);
+";
+
+/// Everything except the descriptions and the version.
+const DROP: &str = "
+DROP TABLE IF EXISTS structure_vectors;
+DROP TABLE IF EXISTS structure_nodes;
+DROP TABLE IF EXISTS structure_files;
+DROP TABLE IF EXISTS structure_models;
+DROP TABLE IF EXISTS structure_background;
+";
+
+/// Only for a database with `OLD_APPLICATION_ID`: in any other one these are tables of the backend.
+const CONVERT_OLD: &str = "
+DROP TABLE IF EXISTS vectors;
+DROP TABLE IF EXISTS nodes;
+DROP TABLE IF EXISTS files;
+DROP TABLE IF EXISTS models;
+DROP TABLE IF EXISTS background;
+ALTER TABLE descriptions RENAME TO structure_descriptions;
+PRAGMA application_id = 0;
+PRAGMA user_version = 0;
 ";
 
 /// A node is pending while a configured model has not finished it. This depends on the configuration of the process
@@ -170,20 +194,22 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
 
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let tables: i64 = tx.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
         let application: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        if tables > 0 && application != APPLICATION_ID {
-            bail!("this file is another database, not a whogilty structure database");
+        if application == OLD_APPLICATION_ID {
+            tx.execute_batch(CONVERT_OLD)?;
         }
-        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version != SCHEMA_VERSION {
+        let version = stored_version(&tx)?;
+        if version != Some(SCHEMA_VERSION) {
+            // Without a version the tables are not ours; then creating them fails and nothing is lost.
+            if version.is_some() {
+                tx.execute_batch(DROP)?;
+            }
             tx.execute_batch(SCHEMA)?;
-            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.execute("INSERT OR REPLACE INTO structure_version (id, version) VALUES (1, ?1)", [SCHEMA_VERSION])?;
         }
         tx.commit()?;
 
-        // After the check above, so another database is not changed. Several gateways use one database.
+        // The backend, or several gateways, use the same database.
         conn.pragma_update(None, "journal_mode", "WAL")?;
         // Safe with WAL; only the last changes may be lost when the power fails, and they are made again.
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -193,7 +219,7 @@ impl Store {
     pub fn file(&self, path: &str) -> anyhow::Result<Option<FileStamp>> {
         let stamp = self
             .conn
-            .query_row("SELECT size, mtime, hash FROM files WHERE path = ?1", [path], |r| {
+            .query_row("SELECT size, mtime, hash FROM structure_files WHERE path = ?1", [path], |r| {
                 Ok(FileStamp { size: r.get(0)?, mtime: r.get(1)?, hash: r.get(2)? })
             })
             .optional()?;
@@ -203,7 +229,7 @@ impl Store {
     /// The content is the same; only its size and time are saved.
     pub fn touch_file(&self, path: &str, stamp: &FileStamp) -> anyhow::Result<()> {
         self.conn.execute(
-            "UPDATE files SET size = ?2, mtime = ?3 WHERE path = ?1 AND hash = ?4",
+            "UPDATE structure_files SET size = ?2, mtime = ?3 WHERE path = ?1 AND hash = ?4",
             params![path, stamp.size, stamp.mtime, stamp.hash],
         )?;
         Ok(())
@@ -211,7 +237,7 @@ impl Store {
 
     /// Removes the file with its nodes.
     pub fn remove_file(&self, path: &str) -> anyhow::Result<()> {
-        self.conn.execute("DELETE FROM files WHERE path = ?1", [path])?;
+        self.conn.execute("DELETE FROM structure_files WHERE path = ?1", [path])?;
         Ok(())
     }
 
@@ -226,9 +252,9 @@ impl Store {
         }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut old = old_nodes(&tx, path)?;
-        tx.execute("DELETE FROM files WHERE path = ?1", [path])?;
+        tx.execute("DELETE FROM structure_files WHERE path = ?1", [path])?;
         tx.execute(
-            "INSERT INTO files (path, size, mtime, hash) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO structure_files (path, size, mtime, hash) VALUES (?1, ?2, ?3, ?4)",
             params![path, stamp.size, stamp.mtime, stamp.hash],
         )?;
 
@@ -242,10 +268,10 @@ impl Store {
 
         let mut ids: Vec<String> = vec![String::new(); nodes.len()];
         let mut insert = tx.prepare(
-            "INSERT INTO nodes (id, parent_id, source_type, source_id, kind, offset, length, name, signature, summary, \
+            "INSERT INTO structure_nodes (id, parent_id, source_type, source_id, kind, offset, length, name, signature, summary, \
              hash, described, embedded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )?;
-        let mut insert_vector = tx.prepare("INSERT INTO vectors (node_id, vector) VALUES (?1, ?2)")?;
+        let mut insert_vector = tx.prepare("INSERT INTO structure_vectors (node_id, vector) VALUES (?1, ?2)")?;
         for i in order {
             let node = &nodes[i];
             let parent_id = node.parent.map(|p| ids[p].clone());
@@ -292,7 +318,7 @@ impl Store {
     pub fn nodes(&self, path: &str) -> anyhow::Result<Vec<Node>> {
         let mut statement = self.conn.prepare_cached(
             "SELECT id, parent_id, source_type, kind, offset, length, name, summary, hash, described, embedded \
-             FROM nodes WHERE source_id = ?1 ORDER BY offset, rowid",
+             FROM structure_nodes WHERE source_id = ?1 ORDER BY offset, rowid",
         )?;
         let nodes = statement.query_map([path], node_row)?.collect::<Result<_, _>>()?;
         Ok(nodes)
@@ -301,13 +327,13 @@ impl Store {
     /// The file of a node, or `None` if the node does not exist.
     pub fn source_of(&self, node_id: &str) -> anyhow::Result<Option<String>> {
         let source =
-            self.conn.query_row("SELECT source_id FROM nodes WHERE id = ?1", [node_id], |r| r.get(0)).optional()?;
+            self.conn.query_row("SELECT source_id FROM structure_nodes WHERE id = ?1", [node_id], |r| r.get(0)).optional()?;
         Ok(source)
     }
 
     /// Paths of all stored files.
     pub fn paths(&self) -> anyhow::Result<Vec<String>> {
-        let mut statement = self.conn.prepare_cached("SELECT path FROM files")?;
+        let mut statement = self.conn.prepare_cached("SELECT path FROM structure_files")?;
         let paths = statement.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         Ok(paths)
     }
@@ -319,17 +345,17 @@ impl Store {
             return Ok(());
         }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let save = "INSERT OR REPLACE INTO models (name, fingerprint) VALUES (?1, ?2)";
+        let save = "INSERT OR REPLACE INTO structure_models (name, fingerprint) VALUES (?1, ?2)";
         if let Some(wanted) = &models.description {
             if fingerprint(&tx, "description")?.as_ref() != Some(wanted) {
-                tx.execute("UPDATE nodes SET described = 0 WHERE kind <> ?1", [Kind::Header.as_str()])?;
+                tx.execute("UPDATE structure_nodes SET described = 0 WHERE kind <> ?1", [Kind::Header.as_str()])?;
                 tx.execute(save, ["description", wanted])?;
             }
         }
         if let Some(wanted) = &models.embedding {
             if fingerprint(&tx, "embedding")?.as_ref() != Some(wanted) {
-                tx.execute("DELETE FROM vectors", [])?;
-                tx.execute("UPDATE nodes SET embedded = 0", [])?;
+                tx.execute("DELETE FROM structure_vectors", [])?;
+                tx.execute("UPDATE structure_nodes SET embedded = 0", [])?;
                 tx.execute(save, ["embedding", wanted])?;
             }
         }
@@ -349,7 +375,7 @@ impl Store {
 
     pub fn progress(&self, models: &Models) -> anyhow::Result<Progress> {
         let mut statement = self.conn.prepare_cached(&format!(
-            "SELECT count(*), coalesce(sum(NOT {PENDING}), 0) FROM nodes"
+            "SELECT count(*), coalesce(sum(NOT {PENDING}), 0) FROM structure_nodes"
         ))?;
         let on = params![models.description.is_some(), models.embedding.is_some()];
         Ok(statement.query_row(on, |r| Ok(Progress { total: r.get(0)?, done: r.get(1)? }))?)
@@ -358,7 +384,7 @@ impl Store {
     /// By file and position.
     pub fn pending(&self, models: &Models) -> anyhow::Result<Vec<PendingNode>> {
         let mut statement = self.conn.prepare_cached(&format!(
-            "SELECT source_id, id, hash FROM nodes WHERE {PENDING} ORDER BY source_id, offset, rowid"
+            "SELECT source_id, id, hash FROM structure_nodes WHERE {PENDING} ORDER BY source_id, offset, rowid"
         ))?;
         let on = params![models.description.is_some(), models.embedding.is_some()];
         let row = |r: &Row| Ok(PendingNode { source_id: r.get(0)?, id: r.get(1)?, hash: r.get(2)? });
@@ -372,14 +398,14 @@ impl Store {
 
     pub fn save_description(&self, key: &str, summary: &str) -> anyhow::Result<()> {
         self.conn
-            .execute("INSERT OR REPLACE INTO descriptions (hash, summary) VALUES (?1, ?2)", [key, summary])?;
+            .execute("INSERT OR REPLACE INTO structure_descriptions (hash, summary) VALUES (?1, ?2)", [key, summary])?;
         Ok(())
     }
 
     /// Nothing is saved if the node has changed since it was read.
     pub fn set_summary(&self, id: &str, hash: &str, summary: &str) -> anyhow::Result<()> {
         self.conn.execute(
-            "UPDATE nodes SET summary = ?3, described = 1, embedded = (embedded AND summary = ?3) \
+            "UPDATE structure_nodes SET summary = ?3, described = 1, embedded = (embedded AND summary = ?3) \
              WHERE id = ?1 AND hash = ?2",
             [id, hash, summary],
         )?;
@@ -395,11 +421,11 @@ impl Store {
         }
         for (id, hash, summary, vector) in vectors {
             let saved = tx.execute(
-                "UPDATE nodes SET embedded = 1 WHERE id = ?1 AND hash = ?2 AND summary = ?3",
+                "UPDATE structure_nodes SET embedded = 1 WHERE id = ?1 AND hash = ?2 AND summary = ?3",
                 [id, hash, summary],
             )?;
             if saved > 0 {
-                tx.execute("INSERT OR REPLACE INTO vectors (node_id, vector) VALUES (?1, ?2)", params![id, encode(vector)])?;
+                tx.execute("INSERT OR REPLACE INTO structure_vectors (node_id, vector) VALUES (?1, ?2)", params![id, encode(vector)])?;
             }
         }
         tx.commit()?;
@@ -409,7 +435,7 @@ impl Store {
     /// Reads the vectors of the nodes in a file or folder, or of all nodes.
     pub fn vectors(&self, path: Option<&str>, mut visit: impl FnMut(VectorRow)) -> anyhow::Result<()> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT id, source_type, source_id, offset, vector FROM vectors JOIN nodes ON id = node_id \
+            "SELECT id, source_type, source_id, offset, vector FROM structure_vectors JOIN structure_nodes ON id = node_id \
              WHERE ?1 IS NULL OR source_id = ?1 OR substr(source_id, 1, length(?1) + 1) = ?1 || '/'",
         )?;
         let mut rows = statement.query([path])?;
@@ -430,7 +456,7 @@ impl Store {
     pub fn take_background(&self, owner: &str, time: Duration) -> anyhow::Result<bool> {
         let now = now();
         let taken = self.conn.execute(
-            "INSERT INTO background (id, owner, expires) VALUES (1, ?1, ?2) \
+            "INSERT INTO structure_background (id, owner, expires) VALUES (1, ?1, ?2) \
              ON CONFLICT(id) DO UPDATE SET owner = ?1, expires = ?2 WHERE owner = ?1 OR expires <= ?3",
             params![owner, now + time.as_millis() as i64, now],
         )?;
@@ -438,13 +464,13 @@ impl Store {
     }
 
     pub fn release_background(&self, owner: &str) -> anyhow::Result<()> {
-        self.conn.execute("DELETE FROM background WHERE owner = ?1", [owner])?;
+        self.conn.execute("DELETE FROM structure_background WHERE owner = ?1", [owner])?;
         Ok(())
     }
 
     #[cfg(test)]
     pub fn clear_nodes(&self) -> anyhow::Result<()> {
-        self.conn.execute("DELETE FROM nodes", [])?;
+        self.conn.execute("DELETE FROM structure_nodes", [])?;
         Ok(())
     }
 }
@@ -459,8 +485,8 @@ fn identity(parent_id: Option<String>, kind: &str, name: Option<&str>, signature
 fn old_nodes(tx: &Transaction, path: &str) -> anyhow::Result<HashMap<Identity, VecDeque<OldNode>>> {
     let mut statement = tx.prepare(
         "SELECT id, parent_id, kind, name, signature, summary, hash, described, embedded, vector \
-         FROM nodes LEFT JOIN vectors ON node_id = id \
-         WHERE source_id = ?1 ORDER BY offset, nodes.rowid",
+         FROM structure_nodes LEFT JOIN structure_vectors ON node_id = id \
+         WHERE source_id = ?1 ORDER BY offset, structure_nodes.rowid",
     )?;
     let mut rows = statement.query([path])?;
     let mut nodes: HashMap<Identity, VecDeque<OldNode>> = HashMap::new();
@@ -497,13 +523,26 @@ fn node_row(row: &Row) -> rusqlite::Result<Node> {
     })
 }
 
+/// `None`: the database has no structure yet.
+fn stored_version(conn: &Connection) -> anyhow::Result<Option<i64>> {
+    let known: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'structure_version'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !known {
+        return Ok(None);
+    }
+    Ok(conn.query_row("SELECT version FROM structure_version", [], |r| r.get(0)).optional()?)
+}
+
 fn cached_description(conn: &Connection, key: &str) -> anyhow::Result<Option<String>> {
-    let mut statement = conn.prepare_cached("SELECT summary FROM descriptions WHERE hash = ?1")?;
+    let mut statement = conn.prepare_cached("SELECT summary FROM structure_descriptions WHERE hash = ?1")?;
     Ok(statement.query_row([key], |r| r.get(0)).optional()?)
 }
 
 fn fingerprint(conn: &Connection, name: &str) -> anyhow::Result<Option<String>> {
-    let mut statement = conn.prepare_cached("SELECT fingerprint FROM models WHERE name = ?1")?;
+    let mut statement = conn.prepare_cached("SELECT fingerprint FROM structure_models WHERE name = ?1")?;
     Ok(statement.query_row([name], |r| r.get(0)).optional()?)
 }
 
@@ -706,12 +745,12 @@ mod tests {
         let mut store = Store::open(&dir.path().join("s.sqlite")).unwrap();
         store.replace_file("a.rs", &stamp("1"), &[node("A", None, 0, "a")]).unwrap();
         store.remove_file("a.rs").unwrap();
-        let left: i64 = store.conn.query_row("SELECT count(*) FROM nodes", [], |r| r.get(0)).unwrap();
+        let left: i64 = store.conn.query_row("SELECT count(*) FROM structure_nodes", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0);
     }
 
     #[test]
-    fn another_schema_version_is_built_again_and_another_database_is_refused() {
+    fn another_schema_version_is_built_again() {
         let dir = TempDir::new();
         let path = dir.path().join("s.sqlite");
         let mut store = Store::open(&path).unwrap();
@@ -721,18 +760,69 @@ mod tests {
         assert!(Store::open(&path).unwrap().file("a.rs").unwrap().is_some());
 
         let conn = Connection::open(&path).unwrap();
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
+        conn.execute("UPDATE structure_version SET version = version + 1", []).unwrap();
         drop(conn);
         let rebuilt = Store::open(&path).unwrap();
         assert!(rebuilt.file("a.rs").unwrap().is_none());
         assert_eq!(rebuilt.description("k").unwrap().as_deref(), Some("kept"));
+    }
 
-        let other = dir.path().join("other.sqlite");
-        let conn = Connection::open(&other).unwrap();
-        conn.execute_batch("CREATE TABLE files (id TEXT); INSERT INTO files VALUES ('keep')").unwrap();
-        assert!(Store::open(&other).is_err());
-        let kept: String = conn.query_row("SELECT id FROM files", [], |r| r.get(0)).unwrap();
-        assert_eq!(kept, "keep");
+    #[test]
+    fn the_tables_of_the_backend_in_the_same_database_are_not_touched() {
+        let dir = TempDir::new();
+        let path = dir.path().join("project.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files (id TEXT); INSERT INTO files VALUES ('keep');
+             CREATE TABLE vectors (target_id TEXT); INSERT INTO vectors VALUES ('keep');
+             PRAGMA user_version = 11;",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let mut store = Store::open(&path).unwrap();
+            store.replace_file("a.rs", &stamp("1"), &[node("A", None, 0, "a")]).unwrap();
+            store.remove_file("a.rs").unwrap();
+            // Also when the structure is built again.
+            conn.execute("UPDATE structure_version SET version = 1", []).unwrap();
+        }
+        let kept: (String, String) = conn
+            .query_row("SELECT (SELECT id FROM files), (SELECT target_id FROM vectors)", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(kept, ("keep".to_owned(), "keep".to_owned()));
+        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 11);
+    }
+
+    #[test]
+    fn a_database_without_prefixes_is_converted_once_and_keeps_its_descriptions() {
+        let dir = TempDir::new();
+        let path = dir.path().join("old.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE files (path TEXT PRIMARY KEY);
+             CREATE TABLE nodes (id TEXT PRIMARY KEY, source_id TEXT REFERENCES files(path) ON DELETE CASCADE);
+             CREATE TABLE vectors (node_id TEXT REFERENCES nodes(id) ON DELETE CASCADE);
+             CREATE TABLE models (name TEXT);
+             CREATE TABLE background (id INTEGER);
+             CREATE TABLE descriptions (hash TEXT PRIMARY KEY, summary TEXT NOT NULL);
+             INSERT INTO files VALUES ('a.rs');
+             INSERT INTO descriptions VALUES ('k', 'kept');
+             PRAGMA application_id = {OLD_APPLICATION_ID};
+             PRAGMA user_version = 2;"
+        ))
+        .unwrap();
+        for _ in 0..2 {
+            let store = Store::open(&path).unwrap();
+            assert_eq!(store.description("k").unwrap().as_deref(), Some("kept"));
+            assert!(store.paths().unwrap().is_empty());
+        }
+        let left: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'structure_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

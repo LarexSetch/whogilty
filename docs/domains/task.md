@@ -32,7 +32,7 @@ create -> todo -> progress -> done
 When a task moves to `progress`, the backend remembers how code and graph looked at this moment:
 
 * **Start commit.** The backend cannot read the repository, so the caller sends the commit with the status. It may be missing and can be set or corrected later, in `progress` and `done`, until the task has an [evaluation](evaluation.md). Without it the task cannot be evaluated.
-* **Snapshot.** A copy of the project database with units, files, docs, skills and vectors, but without tasks, evaluations and proposals. It is saved as `snapshots/<database file name>/<task id>.sqlite` in the folder of the database. If it cannot be saved, the task stays in `todo`. Later changes of the graph do not reach it. Deleting the task deletes it.
+* **Snapshot.** A copy of the project database with units, files, docs, skills and vectors, but without tasks, evaluations, proposals and the structure of files. It is saved as `snapshots/<database file name>/<task id>.sqlite` in the folder of the database. If it cannot be saved, the task stays in `todo`. Later changes of the graph do not reach it. Deleting the task deletes it.
 
 Tasks that were started before snapshots existed have none, and it cannot be added later.
 

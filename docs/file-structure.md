@@ -6,7 +6,7 @@ Lets an agent see what is inside a file (classes, functions, methods, properties
 into a part of it, and find such a part by meaning, without reading whole files. The responsibility graph
 ([domains/unit.md](domains/unit.md)) answers "which file is responsible"; the structure answers "where in that file".
 
-The whole feature is one block: the **MCP Gateway**. It parses, stores and searches, and has its own database and
+The whole feature is one block: the **MCP Gateway**. It parses, stores and searches, and has its own tables and
 index. Models are called over HTTP and are never part of it. The Backend does not change now. Source code never goes to
 the Backend; if the Backend gets a part in this feature later, it receives only metadata (nodes and summaries).
 
@@ -73,7 +73,7 @@ Searching:  query  -> embedding -> similarity search -> nodes
 [AI Agent] --MCP--> [MCP Gateway] --routes of the API--> [Backend]      existing tools, unchanged
                                |
                                +--> [Project files]                      read only
-                               +--> [Structure database: nodes, descriptions, vectors]
+                               +--> [Database: nodes, descriptions, vectors]
                                +--> [Embedding model]                    optional, local or external, over HTTP
                                +--> [Description model]                  optional, local or external, over HTTP
 ```
@@ -243,34 +243,41 @@ Only nodes that have a vector can be found.
 
 SQLite (`rusqlite`, bundled). One database is one project.
 
-* `DATABASE` sets its path: a file path or `sqlite://<path>`; a relative path starts at the project root. Any
-  other scheme is a configuration error.
-* If it is not set, every project has its own database: `.whogilty/database/files-structure.sqlite` in the project
-  root. The gateway creates the folders, and `.whogilty/.gitignore` with `*`, so the database is never committed.
+* In the application the tables are in the project database (`database` of the configuration), next to those of the
+  Backend. The gateway has its own connection and never reads or writes the other tables, and the Backend only leaves the
+  `structure_*` tables out of snapshots. Projects with the same root are indexed separately.
+* Both write to one file, so every transaction that may write takes the write lock at its start and waits for the other.
+  The Backend holds it while it waits for vectors, so the gateway waits up to 60 seconds.
+* The stdio program has no project database on its computer, so it keeps a database of its own. `DATABASE` sets its path:
+  a file path or `sqlite://<path>`; a relative path starts at the project root. Any other scheme is a configuration error.
+* If `DATABASE` is not set, it is `.whogilty/database/files-structure.sqlite` in the project root. The gateway creates the
+  folders, and `.whogilty/.gitignore` with `*`, so the database is never committed.
 
-| Table          | Columns                                                                                                                                  | Index                              |
-|----------------|------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------|
-| `files`        | `path` (key), `size`, `mtime`, `hash`                                                                                                    |                                    |
-| `nodes`        | `id` (key), `parent_id`, `source_type`, `source_id`, `kind`, `offset`, `length`, `name`, `signature`, `summary`, `hash`, `described`, `embedded` | `source_id`, `parent_id`, (`described`, `embedded`) |
-| `descriptions` | `hash` (key), `summary`                                                                                                                  |                                    |
-| `vectors`      | `node_id` (key), `vector`                                                                                                                |                                    |
+| Table                    | Columns                                                                                                                                          | Index                                               |
+|--------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------|
+| `structure_files`        | `path` (key), `size`, `mtime`, `hash`                                                                                                            |                                                     |
+| `structure_nodes`        | `id` (key), `parent_id`, `source_type`, `source_id`, `kind`, `offset`, `length`, `name`, `signature`, `summary`, `hash`, `described`, `embedded` | `source_id`, `parent_id`, (`described`, `embedded`) |
+| `structure_descriptions` | `hash` (key), `summary`                                                                                                                          |                                                     |
+| `structure_vectors`      | `node_id` (key), `vector`                                                                                                                        |                                                     |
 
-Two small tables hold the state of the work: `models` (`name`, `fingerprint` of the configuration of each model) and
-`background` (`owner`, `expires`: the lock of step 4).
+Two small tables hold the state of the work: `structure_models` (`name`, `fingerprint` of the configuration of each model)
+and `structure_background` (`owner`, `expires`: the lock of step 4).
 
 * `described` and `embedded` tell which model has finished the node. `status` is computed from them for the models that
   the asking process has configured, because processes with different models may use one database.
-* Deleting a row of `files` deletes its nodes with their vectors.
-* The schema version is stored. If it differs from the running binary, everything except `descriptions` is rebuilt, so
-  blocks are not described again. The embedding model name and passage prefix are stored too; if they differ from the
-  configuration, `vectors` is emptied and all nodes become `pending`.
+* Deleting a row of `structure_files` deletes its nodes with their vectors.
+* The schema version is stored in `structure_version`, because `user_version` belongs to the Backend. If it differs from the
+  running binary, all `structure_*` tables except `structure_descriptions` are rebuilt, so blocks are not described again. The embedding model name and passage prefix are stored too; if they differ from the
+  configuration, `structure_vectors` is emptied and all nodes become `pending`.
 * Every agent session with the stdio program starts its own gateway, so several processes may use one database: use WAL mode, a busy timeout
   and short write transactions. Only one process runs step 4 at a time, held by a lock in the database, so no block is
   described twice. The lock is renewed before every request and expires after two minutes.
+* Older versions had a separate database with tables without the prefix. `scripts/merge_databases.py` moves it into the
+  project database; the stdio program converts its own one when it opens it and keeps the descriptions.
 
 ## Configuration
 
-In the application these are `projectRoot`, `structureDatabase` and `models` of the configuration file
+In the application these are `projectRoot`, `database` and `models` of the configuration file
 ([specs.md](specs.md#configuration)); relative paths there start at the folder of the file. The variables below are for the stdio
 program `whogilty-mcp`.
 

@@ -33,8 +33,7 @@ models:
 # The projects. Requests select one with ?project=<projectName>, which may be left out if there is only one.
 config:
   - projectName: "project-a"
+    # Everything of the project: graph, skills, tasks, evaluations and the structure of its files.
     database: "./project-a.sqlite"
     # Optional: the files of the project on this computer, for file_structure, search_structure and start commits.
     # projectRoot: "/projects/project-a"
-    # Default: <projectRoot>/.whogilty/database/files-structure.sqlite
-    # structureDatabase: "./project-a.structure.sqlite"

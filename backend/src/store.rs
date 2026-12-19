@@ -1,10 +1,11 @@
 //! SQLite schema, row types and small query helpers. One database file = one project.
+//! The tables `structure_*` in the same file belong to the MCP server (`mcp-gateway/src/structure/store.rs`).
 
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use rusqlite::{Connection, OptionalExtension, Params, Row};
+use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 const SCHEMA: &str = r#"
@@ -261,10 +262,17 @@ fn init(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// A transaction that may write. It waits for other writers here: the MCP server writes the structure into the same
+/// database at any time, and a transaction that reads first and writes later would then fail at once.
+/// Must not be called inside a transaction.
+pub fn begin(conn: &Connection) -> rusqlite::Result<Transaction<'_>> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+}
+
 /// Brings databases created by older versions up to `SCHEMA_VERSION`. `CREATE TABLE IF NOT EXISTS`
 /// does not change existing tables, so column changes are made here. Safe to run on every open.
 fn migrate(conn: &Connection) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = begin(conn)?;
     // Version 3: the unit hierarchy.
     if !has_column(&tx, "units", "parent_id")? {
         tx.execute_batch("ALTER TABLE units ADD COLUMN parent_id TEXT REFERENCES units(id) ON DELETE SET NULL;")?;
@@ -310,7 +318,7 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<
     Ok(names.iter().any(|n| n == column))
 }
 
-/// Saves a copy of the database without its tasks and evaluations as `target`, see `save_copy`.
+/// Saves a copy of the database without its tasks, evaluations and structure of files as `target`, see `save_copy`.
 pub fn save_snapshot(conn: &Connection, target: &Path) -> Result<()> {
     save_copy(conn, target, write_snapshot).with_context(|| format!("saving snapshot {}", target.display()))
 }
@@ -349,8 +357,12 @@ fn write_copy(conn: &Connection, path: &Path) -> Result<()> {
 fn write_snapshot(conn: &Connection, path: &Path) -> Result<()> {
     write_copy(conn, path)?;
     let copy = Connection::open(path)?;
-    // Every table is named, so this does not depend on foreign keys being on for this connection.
+    // Every table is named, so nothing depends on foreign keys.
     // The second VACUUM removes the deleted text from the free pages of the file.
+    let structure = "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'structure\\_%' ESCAPE '\\'";
+    let structure: Vec<String> = rows(&copy, structure, [], |r| r.get(0))?;
+    let drops: String = structure.iter().map(|table| format!("DROP TABLE {table};\n")).collect();
+    copy.execute_batch(&format!("PRAGMA foreign_keys = OFF;\n{drops}"))?;
     copy.execute_batch(
         "DELETE FROM evaluation_proposals;
          DELETE FROM evaluation_items;

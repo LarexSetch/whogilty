@@ -1,6 +1,6 @@
 //! The whole application without a port: routing, projects, and MCP calls that reach the backend and the files.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Request};
@@ -139,4 +139,20 @@ async fn mcp_tools_reach_the_backend_of_their_project() {
     assert!(!failed && answer.contains("pay_invoice"), "{answer}");
     let (answer, failed) = app.tool("b", "file_structure", json!({"paths": ["pay.rs"]})).await;
     assert!(failed && answer.contains("projectRoot of 'b'"), "{answer}");
+
+    // The structure is in the project database, and a copy of the graph leaves it out.
+    assert!(app.folder.join("a.sqlite").is_file() && !app.folder.join("files/.whogilty").exists());
+    let count = |file: &str| {
+        let conn = rusqlite::Connection::open(app.folder.join(file)).unwrap();
+        let tables = "SELECT count(*) FROM sqlite_master WHERE name LIKE 'structure%'";
+        conn.query_row(tables, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    assert!(count("a.sqlite") > 0);
+    let request = Request::get("/api/graph/snapshot?project=a").body(Body::empty()).unwrap();
+    let response = app.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let copy = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(!copy.windows(11).any(|w| w == b"pay_invoice"));
+    std::fs::write(app.folder.join("copy.sqlite"), copy).unwrap();
+    assert_eq!(count("copy.sqlite"), 0);
 }

@@ -37,16 +37,16 @@ structure of source files (TypeScript, Rust, PHP) and Markdown documents, and se
 
 ```
                            whogilty, one process on APP_HOST (127.0.0.1:2033)
-[AI Agent] --HTTP/MCP-->  /mcp --> [MCP server] --> [Project files], [Structure database (SQLite)]
+[AI Agent] --HTTP/MCP-->  /mcp --> [MCP server] --> [Project files], [Project database: structure of files]
                                        |
                                        v
-[Browser]  ------------>  /api --> [Backend] --> [Project database (SQLite)]
+[Browser]  ------------>  /api --> [Backend] --> [Project database (SQLite): everything else]
            ------------>  /    --> [Graph UI, inside the binary]
 
 [MCP server], [Backend] --HTTP--> [External models: embeddings, descriptions (optional)]
 ```
 
-One database is one project. One instance serves several projects, which requests select by name.
+One database is one project: the graph, skills, tasks, evaluations and the structure of its files. One instance serves several projects, which requests select by name.
 
 ## Requirements
 
@@ -94,8 +94,18 @@ run `whogilty reindex` with the same config, and start it. The structure of file
 
 **Privacy:** the embedding model receives the texts of the graph, and paths, names, signatures and summaries of project
 files. The description model (`summary`) **receives source code of your project**. Files ignored by `.gitignore` and
-hidden files are never read. `.whogilty/` is created in the project for the structure database, with a `.gitignore`
-inside, so it is never committed.
+hidden files are never read. Nothing is written into the project folder.
+
+**Upgrading from two databases.** Older versions kept the structure of files in a second database,
+`<projectRoot>/.whogilty/database/files-structure.sqlite` or `structureDatabase`. Stop whogilty, move it into the project
+database once for each project, and remove `structureDatabase` from the config, which is now refused:
+
+```bash
+scripts/merge_databases.py data/project-a.sqlite /path/to/project-a
+```
+
+The script needs Python 3.9+, saves the project database as `<database>.before-merge` first and never changes the
+structure database. Without it whogilty indexes the files again, which repeats the requests to the models.
 
 ### Graph UI
 
@@ -130,8 +140,8 @@ make up-local              # or build the image from this checkout and start
 * After a change of the embedding model: `docker compose stop`, `docker compose run --rm whogilty whogilty reindex`, then
   `make up` or `make up-local` again. For a local image, set the variables of the `Makefile` for both commands too.
 * For `projectRoot`, mount the project in `docker-compose.yml` and use the path inside the container.
-* The config and databases live in the mounted folder `./data/`. Starting a task saves a copy of the project database
-  in `./data/snapshots/`; deleting the task removes it. Approving graph changes saves a backup of the whole database
+* The config and databases live in the mounted folder `./data/`. Starting a task saves a copy of the project database,
+  without tasks and the structure of files, in `./data/snapshots/`; deleting the task removes it. Approving graph changes saves a backup of the whole database
   there, `before-<evaluation id>.sqlite`, which is kept until you delete it.
 
 `make up` uses `ghcr.io/larexsetch/whogilty` (linux/amd64); set `REGISTRY=...` for another registry. `make up-local` tags
