@@ -1,0 +1,23 @@
+services:
+  whogilty:
+    build: .
+    image: whogilty
+    restart: unless-stopped
+    environment:
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
+    volumes:
+      - data:/data
+    networks: [proxy]
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.whogilty.rule=Host(`whogilty.airux.org`)
+      - traefik.http.routers.whogilty.entrypoints=websecure
+      - traefik.http.services.whogilty.loadbalancer.server.port=8080
+
+volumes:
+  data:
+
+networks:
+  # Shared with Traefik (services/trafik-router)
+  proxy:
+    external: true

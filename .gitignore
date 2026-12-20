@@ -6,3 +6,9 @@
 *.un~
 *~
 .netrwhist
+
+# Build output and local data
+/target
+/data
+node_modules
+/ui/dist
