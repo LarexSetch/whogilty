@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { api, type Run } from './api'
-import { time, useAct, usePoll } from './hooks'
+import { time, useAct, usePoll, useProject } from './hooks'
 
 export function Runs({ runs, showTask }: { runs: Run[]; showTask?: boolean }) {
   const act = useAct()
+  const project = useProject()
   const [open, setOpen] = useState<number>()
   if (runs.length === 0) return <p className="hint">No runs yet.</p>
   return (
@@ -13,7 +14,7 @@ export function Runs({ runs, showTask }: { runs: Run[]; showTask?: boolean }) {
           <div className="row">
             <span className={`badge ${r.status}`}>{r.status}</span>
             {showTask ? (
-              <a className="grow" href={`#/task/${r.task_id}`}>
+              <a className="grow" href={`#/${project.id}/task/${r.task_id}`}>
                 #{r.task_id} {r.task_title}
               </a>
             ) : (

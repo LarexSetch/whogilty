@@ -23,6 +23,10 @@ enum Caller {
 #[derive(Debug, Clone, Copy)]
 pub struct RunnerId(pub i64);
 
+/// What the caller may reach: the project of a runner, everything for the user.
+#[derive(Debug, Clone, Copy)]
+pub struct Scope(pub Option<i64>);
+
 pub async fn admin_only(State(app): State<Arc<App>>, req: Request, next: Next) -> Result<Response, ApiError> {
     match caller(&app, req.headers())? {
         Caller::Admin => Ok(next.run(req).await),
@@ -30,8 +34,12 @@ pub async fn admin_only(State(app): State<Arc<App>>, req: Request, next: Next) -
     }
 }
 
-pub async fn anyone_known(State(app): State<Arc<App>>, req: Request, next: Next) -> Result<Response, ApiError> {
-    caller(&app, req.headers())?;
+pub async fn anyone_known(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Result<Response, ApiError> {
+    let project = match caller(&app, req.headers())? {
+        Caller::Admin => None,
+        Caller::Runner(id) => Some(app.store.runner(id)?.project_id),
+    };
+    req.extensions_mut().insert(Scope(project));
     Ok(next.run(req).await)
 }
 

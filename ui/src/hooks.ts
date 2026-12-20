@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { ApiError } from './api'
+import { ApiError, type Project } from './api'
 
 /** Loads data now, every few seconds and on `reload`. `key` tells what is loaded: a new key drops the old data. */
 export function usePoll<T>(key: string, load: () => Promise<T>) {
@@ -38,6 +38,10 @@ export function usePoll<T>(key: string, load: () => Promise<T>) {
 export type Act = (change: () => Promise<unknown>) => Promise<boolean>
 export const ActContext = createContext<Act>(async () => false)
 export const useAct = () => useContext(ActContext)
+
+/** The project the pages show. Addresses start with its id: `#/1`, `#/1/task/4`, `#/1/runner`, `#/1/projects`. */
+export const ProjectContext = createContext<Project>({ id: 0, name: '', archived: false })
+export const useProject = () => useContext(ProjectContext)
 
 export function useHash() {
   const [hash, setHash] = useState(location.hash)

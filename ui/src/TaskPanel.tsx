@@ -1,22 +1,28 @@
 import { useEffect, useState } from 'react'
 import { api, STATUSES, type Link, type LinkKind, type Runner, type Status, type Task, type TaskSummary, type Todo } from './api'
-import { time, useAct, usePoll } from './hooks'
+import { time, useAct, usePoll, useProject } from './hooks'
 import { Runs } from './Runs'
 
 interface Props {
   id: number
   tasks: TaskSummary[]
-  runners: Runner[]
+  runner: Runner | null
   /** Changes after every edit. */
   version: number
 }
 
-export function TaskPanel({ id, tasks, runners, version }: Props) {
+export function TaskPanel({ id, tasks, runner, version }: Props) {
   const { data: task, error, reload } = usePoll(`task-${id}`, () => api.task(id))
   const act = useAct()
+  const project = useProject()
   useEffect(() => {
     if (version) void reload()
   }, [version, reload])
+  // A task is always shown on the board of its own project.
+  const owner = task?.project_id
+  useEffect(() => {
+    if (owner && owner !== project.id) location.replace(`#/${owner}/task/${id}`)
+  }, [owner, project.id, id])
 
   return (
     <aside className="panel" aria-label={`Task ${id}`}>
@@ -29,14 +35,14 @@ export function TaskPanel({ id, tasks, runners, version }: Props) {
               if (!confirm(`Delete task #${id} with its comments and runs?`)) return
               void act(async () => {
                 await api.deleteTask(id)
-                location.hash = '#/'
+                location.hash = `#/${project.id}`
               })
             }}
           >
             Delete
           </button>
         )}
-        <a className="button" href="#/">
+        <a className="button" href={`#/${project.id}`}>
           Close
         </a>
       </div>
@@ -45,31 +51,15 @@ export function TaskPanel({ id, tasks, runners, version }: Props) {
       ) : (
         <>
           <Text task={task} />
-          <div className="fields">
-            <label>
-              Status
-              <select value={task.status} onChange={(e) => act(() => api.updateTask(id, { status: e.target.value as Status }))}>
-                {STATUSES.map((s) => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Runner
-              <select
-                value={task.runner_id ?? ''}
-                onChange={(e) => act(() => api.updateTask(id, { runner_id: e.target.value ? Number(e.target.value) : null }))}
-              >
-                <option value="">Nobody</option>
-                {runners.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <State task={task} runner={runners.find((r) => r.id === task.runner_id)} />
+          <label>
+            Status
+            <select value={task.status} onChange={(e) => act(() => api.updateTask(id, { status: e.target.value as Status }))}>
+              {STATUSES.map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+          </label>
+          <State task={task} runner={runner} />
           <Todos task={task} />
           <Links task={task} tasks={tasks} />
           <section>
@@ -83,11 +73,14 @@ export function TaskPanel({ id, tasks, runners, version }: Props) {
   )
 }
 
-/** Says what will happen next with an assigned task. */
-function State({ task, runner }: { task: Task; runner?: Runner }) {
-  if (!runner || task.running || task.status === 'done') return null
+/** Says what will happen next with the task. */
+function State({ task, runner }: { task: Task; runner: Runner | null }) {
+  const project = useProject()
+  if (task.running || task.status === 'done') return null
   let text: string
-  if (task.status !== 'todo') text = `Move the task to todo to start it on ${runner.name}.`
+  if (project.archived) text = 'The project is archived: its tasks are not started.'
+  else if (!runner) text = 'The project has no runner yet. Create one on the Runner page.'
+  else if (task.status !== 'todo') text = `Move the task to todo to start it on ${runner.name}.`
   else if (task.blocked_by.length) text = `Starts when ${task.blocked_by.map((id) => `#${id}`).join(', ')} is done.`
   else if (!runner.enabled) text = `${runner.name} is paused.`
   else if (!runner.online) text = `${runner.name} is offline. The task starts when it connects.`
@@ -219,6 +212,7 @@ const RELATIONS: { label: string; kind: LinkKind; outgoing: boolean }[] = [
 
 function Links({ task, tasks }: { task: Task; tasks: TaskSummary[] }) {
   const act = useAct()
+  const project = useProject()
   const [relation, setRelation] = useState(0)
   const [other, setOther] = useState('')
   return (
@@ -232,7 +226,7 @@ function Links({ task, tasks }: { task: Task; tasks: TaskSummary[] }) {
           return (
             <div className="row" key={`${label}-${id}`}>
               <span className="hint relation">{label}</span>
-              <a className="grow" href={`#/task/${id}`}>
+              <a className="grow" href={`#/${project.id}/task/${id}`}>
                 #{id} {linked?.title}
               </a>
               {linked && <span className="hint">{linked.status}</span>}

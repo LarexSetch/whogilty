@@ -25,7 +25,7 @@ impl Drop for Setup {
     }
 }
 
-/// A backend with one runner and one assigned task; `script` is the agent.
+/// A backend with one project, its runner and one task in `todo`; `script` is the agent.
 async fn setup(agent: AgentKind, script: &str) -> Setup {
     let dir = std::env::temp_dir().join(format!("whogilty-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(dir.join("work")).unwrap();
@@ -34,22 +34,20 @@ async fn setup(agent: AgentKind, script: &str) -> Setup {
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let store = Store::in_memory().unwrap();
-    let runner = store
-        .create_runner(&RunnerInput {
-            name: "r".into(),
-            agent,
-            workdir: dir.join("work").display().to_string(),
-            agents_md: "Be careful.".into(),
-            claude_json: r#"{"model":"m","mcpServers":{"own":{"command":"x"}}}"#.into(),
-            opencode_json: r#"{"model":"m","instructions":["a.md"]}"#.into(),
-            enabled: true,
-        })
-        .unwrap();
+    let project = store.create_project("p").unwrap().id;
+    let input = RunnerInput {
+        name: "r".into(),
+        agent,
+        workdir: dir.join("work").display().to_string(),
+        agents_md: "Be careful.".into(),
+        claude_json: r#"{"model":"m","mcpServers":{"own":{"command":"x"}}}"#.into(),
+        opencode_json: r#"{"model":"m","instructions":["a.md"]}"#.into(),
+        enabled: true,
+    };
+    let runner = store.create_runner(project, &input).unwrap();
     let new = serde_json::json!({ "title": "Fix it", "description": "Details", "todos": [{ "title": "step" }] });
-    store.create_task(serde_json::from_value::<NewTask>(new).unwrap()).unwrap();
-    store
-        .update_task(1, TaskPatch { status: Some(Status::Todo), runner_id: Some(Some(runner.id)), ..Default::default() })
-        .unwrap();
+    store.create_task(project, serde_json::from_value::<NewTask>(new).unwrap()).unwrap();
+    store.update_task(1, TaskPatch { status: Some(Status::Todo), ..Default::default() }).unwrap();
 
     let app = Arc::new(App { store, admin_token: None });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

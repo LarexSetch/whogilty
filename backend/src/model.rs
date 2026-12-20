@@ -1,7 +1,7 @@
 //! Data types shared by the store, the REST API and the MCP tools.
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 /// An enum stored in SQLite and sent in JSON as the same text.
 macro_rules! text_enum {
@@ -48,12 +48,21 @@ text_enum!(RunStatus {
     Cancelled = "cancelled",
 });
 
+/// Separates tasks; has at most one runner. It is never deleted, only archived.
+#[derive(Debug, Serialize)]
+pub struct Project {
+    pub id: i64,
+    pub name: String,
+    pub archived: bool,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct TaskSummary {
     pub id: i64,
+    pub project_id: i64,
     pub title: String,
     pub status: Status,
-    pub runner_id: Option<i64>,
     pub todo_total: i64,
     pub todo_done: i64,
     /// Tasks this one depends on that are not done yet.
@@ -120,10 +129,11 @@ pub struct RunWithLog {
     pub log: String,
 }
 
-/// A runner configuration. The runner process binds to it with `token`.
+/// The runner configuration of a project. The runner process binds to it with `token`.
 #[derive(Debug, Serialize)]
 pub struct Runner {
     pub id: i64,
+    pub project_id: i64,
     pub name: String,
     pub agent: AgentKind,
     pub token: String,
@@ -135,6 +145,19 @@ pub struct Runner {
     pub online: bool,
     pub last_seen: Option<i64>,
     pub host: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewProject {
+    pub name: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectPatch {
+    pub name: Option<String>,
+    pub archived: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,9 +184,6 @@ pub struct TaskPatch {
     pub title: Option<String>,
     pub description: Option<String>,
     pub status: Option<Status>,
-    /// Absent: keep. `null`: unassign.
-    #[serde(default, deserialize_with = "nullable")]
-    pub runner_id: Option<Option<i64>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -197,10 +217,6 @@ pub struct Job {
     pub run_id: i64,
     pub runner: Runner,
     pub task: Task,
-}
-
-fn nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<i64>>, D::Error> {
-    Option::<i64>::deserialize(d).map(Some)
 }
 
 fn empty_json() -> String {

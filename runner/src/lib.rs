@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use agent::Programs;
 use api::{Backend, CallError};
 
-/// Takes the tasks assigned to this runner one after another until `stop` becomes true
+/// Takes the tasks of the runner's project one after another until `stop` becomes true
 /// or the backend refuses the token.
 pub async fn serve(
     backend: &Backend,

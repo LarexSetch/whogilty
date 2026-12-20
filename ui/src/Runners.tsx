@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { api, type Runner, type RunnerInput, type TaskSummary } from './api'
-import { time, useAct, usePoll } from './hooks'
+import { api, type Runner, type RunnerInput } from './api'
+import { time, useAct, usePoll, useProject } from './hooks'
 import { Runs } from './Runs'
 
 const NEW: RunnerInput = {
@@ -13,55 +13,24 @@ const NEW: RunnerInput = {
   enabled: true,
 }
 
-interface Props {
-  runners: Runner[]
-  tasks: TaskSummary[]
-  selected?: string
-}
-
-export function Runners({ runners, tasks, selected }: Props) {
-  const runner = runners.find((r) => String(r.id) === selected)
+/** The runner of the project, or the form to create it. */
+export function RunnerPage({ runner }: { runner: Runner | null }) {
   return (
-    <main className="runners">
-      <nav className="runner-list" aria-label="Runners">
-        {runners.map((r) => {
-          const own = tasks.filter((t) => t.runner_id === r.id)
-          const active = own.find((t) => t.running)
-          return (
-            <a key={r.id} className={`card ${r === runner ? 'selected' : ''}`} href={`#/runners/${r.id}`}>
-              <span className="card-title">{r.name}</span>
-              <span className="meta">
-                <span>
-                  <i className={`dot ${r.online ? 'online' : 'offline'}`} />
-                  {r.online ? 'online' : 'offline'}
-                </span>
-                <span>{r.agent}</span>
-                {!r.enabled && <span>paused</span>}
-                <span>{active ? `working on #${active.id}` : `${own.filter((t) => t.status !== 'done').length} open`}</span>
-              </span>
-            </a>
-          )
-        })}
-        <a className="button" href="#/runners/new">
-          New runner
-        </a>
-      </nav>
+    <main className="page" key={runner?.id ?? 'new'}>
       {runner ? (
-        <div className="runner-page" key={runner.id}>
+        <>
           <Connection runner={runner} />
-          <Work runner={runner} tasks={tasks.filter((t) => t.runner_id === runner.id)} />
+          <Work runner={runner} />
           <Configuration runner={runner} />
-        </div>
-      ) : selected === 'new' ? (
-        <div className="runner-page" key="new">
-          <Configuration />
-        </div>
+        </>
       ) : (
-        <p className="empty">
-          {runners.length
-            ? 'Choose a runner to see its configuration and tasks.'
-            : 'A runner executes tasks with Claude Code or OpenCode on a machine of yours. Create one to get its token.'}
-        </p>
+        <>
+          <p className="hint">
+            A runner executes the tasks of this project with Claude Code or OpenCode on a machine of yours. Create it to
+            get its token.
+          </p>
+          <Configuration />
+        </>
       )}
     </main>
   )
@@ -73,7 +42,10 @@ function Connection({ runner }: { runner: Runner }) {
   const command = (token: string) => `BACKEND_URL=${location.origin} RUNNER_TOKEN=${token} whogilty-runner`
   return (
     <section>
-      <h2>{runner.name}</h2>
+      <h2>
+        <i className={`dot ${runner.online ? 'online' : 'offline'}`} />
+        {runner.name}
+      </h2>
       <p className="hint">
         {runner.online ? 'Online' : 'Offline'}
         {runner.host && ` on ${runner.host}`}
@@ -97,29 +69,13 @@ function Connection({ runner }: { runner: Runner }) {
   )
 }
 
-function Work({ runner, tasks }: { runner: Runner; tasks: TaskSummary[] }) {
+function Work({ runner }: { runner: Runner }) {
   const runs = usePoll(`runs-${runner.id}`, () => api.runnerRuns(runner.id))
-  const open = tasks.filter((t) => t.status !== 'done')
   return (
-    <>
-      <section>
-        <h3>Assigned tasks</h3>
-        {open.length === 0 && <p className="hint">No open tasks. Assign one in the task panel on the board.</p>}
-        {open.map((t) => (
-          <div className="row" key={t.id}>
-            <i className={`dot ${t.status}`} />
-            <a className="grow" href={`#/task/${t.id}`}>
-              #{t.id} {t.title}
-            </a>
-            <span className="hint">{t.status}</span>
-          </div>
-        ))}
-      </section>
-      <section>
-        <h3>Runs</h3>
-        {runs.data ? <Runs runs={runs.data} showTask /> : <p className="hint">{runs.error?.message ?? 'Loading…'}</p>}
-      </section>
-    </>
+    <section>
+      <h3>Runs</h3>
+      {runs.data ? <Runs runs={runs.data} showTask /> : <p className="hint">{runs.error?.message ?? 'Loading…'}</p>}
+    </section>
   )
 }
 
@@ -134,6 +90,7 @@ function jsonError(text: string): string | undefined {
 
 function Configuration({ runner }: { runner?: Runner }) {
   const act = useAct()
+  const project = useProject()
   const [draft, setDraft] = useState<RunnerInput>()
   const saved: RunnerInput = runner ?? NEW
   const value = draft ?? saved
@@ -148,10 +105,7 @@ function Configuration({ runner }: { runner?: Runner }) {
       className="stack"
       onSubmit={async (e) => {
         e.preventDefault()
-        const ok = await act(async () => {
-          if (runner) await api.updateRunner(runner.id, value)
-          else location.hash = `#/runners/${(await api.createRunner(value)).id}`
-        })
+        const ok = await act(() => (runner ? api.updateRunner(runner.id, value) : api.createRunner(project.id, value)))
         if (ok) setDraft(undefined)
       }}
     >
@@ -215,11 +169,8 @@ function Configuration({ runner }: { runner?: Runner }) {
             type="button"
             className="danger"
             onClick={() => {
-              if (!confirm(`Delete the runner ${runner.name}? Its tasks stay, without a runner.`)) return
-              void act(async () => {
-                await api.deleteRunner(runner.id)
-                location.hash = '#/runners'
-              })
+              if (!confirm(`Delete the runner ${runner.name}? The tasks stay and wait for a new runner.`)) return
+              void act(() => api.deleteRunner(runner.id))
             }}
           >
             Delete runner

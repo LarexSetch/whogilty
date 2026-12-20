@@ -3,11 +3,17 @@ export type Status = (typeof STATUSES)[number]
 export type LinkKind = 'causes' | 'depends_on'
 export type RunStatus = 'running' | 'succeeded' | 'failed' | 'cancelled'
 
+export interface Project {
+  id: number
+  name: string
+  archived: boolean
+}
+
 export interface TaskSummary {
   id: number
+  project_id: number
   title: string
   status: Status
-  runner_id: number | null
   todo_total: number
   todo_done: number
   blocked_by: number[]
@@ -108,10 +114,13 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 }
 
 export const api = {
-  tasks: () => call<TaskSummary[]>('GET', '/tasks'),
+  projects: () => call<Project[]>('GET', '/projects'),
+  createProject: (name: string) => call<Project>('POST', '/projects', { name }),
+  updateProject: (id: number, patch: Partial<Omit<Project, 'id'>>) => call<Project>('PATCH', `/projects/${id}`, patch),
+  tasks: (projectId: number) => call<TaskSummary[]>('GET', `/projects/${projectId}/tasks`),
   task: (id: number) => call<Task>('GET', `/tasks/${id}`),
-  createTask: (title: string) => call<Task>('POST', '/tasks', { title }),
-  updateTask: (id: number, patch: Partial<Pick<Task, 'title' | 'description' | 'status' | 'runner_id'>>) =>
+  createTask: (projectId: number, title: string) => call<Task>('POST', `/projects/${projectId}/tasks`, { title }),
+  updateTask: (id: number, patch: Partial<Pick<Task, 'title' | 'description' | 'status'>>) =>
     call<Task>('PATCH', `/tasks/${id}`, patch),
   deleteTask: (id: number) => call<void>('DELETE', `/tasks/${id}`),
   addTodo: (taskId: number, title: string) => call<Task>('POST', `/tasks/${taskId}/todos`, { title }),
@@ -122,8 +131,8 @@ export const api = {
   removeLink: (l: Link) => call<Task>('DELETE', `/links/${l.source_id}/${l.kind}/${l.target_id}`),
   run: (id: number) => call<Run & { log: string }>('GET', `/runs/${id}`),
   cancelRun: (id: number) => call<void>('POST', `/runs/${id}/cancel`),
-  runners: () => call<Runner[]>('GET', '/runners'),
-  createRunner: (input: RunnerInput) => call<Runner>('POST', '/runners', input),
+  runner: (projectId: number) => call<Runner | null>('GET', `/projects/${projectId}/runner`),
+  createRunner: (projectId: number, input: RunnerInput) => call<Runner>('POST', `/projects/${projectId}/runner`, input),
   updateRunner: (id: number, input: RunnerInput) => call<Runner>('PUT', `/runners/${id}`, input),
   deleteRunner: (id: number) => call<void>('DELETE', `/runners/${id}`),
   rotateToken: (id: number) => call<Runner>('POST', `/runners/${id}/token`),

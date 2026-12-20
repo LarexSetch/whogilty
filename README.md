@@ -3,8 +3,8 @@
 Task tracker with runners: tasks go over a board, and agents (Claude Code or OpenCode) work on them.
 
 - `backend/`: Rust, SQLite. REST API, MCP server for agents, serves the UI.
-- `runner/`: Rust. Runs on the machine with the code, takes assigned tasks and starts the agent.
-- `ui/`: React and TypeScript. Task board and runner configurations.
+- `runner/`: Rust. Runs on the machine with the code, takes the tasks of its project and starts the agent.
+- `ui/`: React and TypeScript. Projects with their task board and runner configuration.
 
 ## Start
 
@@ -15,7 +15,7 @@ make build
 make backend                     # http://127.0.0.1:8080
 ```
 
-Create a runner on the *Runners* page, then start it with the command shown there, or:
+Create a project, then its runner on the *Runner* page, and start it with the command shown there, or:
 
 ```sh
 make runner RUNNER_TOKEN=whr_...
@@ -34,13 +34,24 @@ docker compose up -d --build
 
 The database is in the volume `data`. Runners are started outside of Docker, with `BACKEND_URL=https://whogilty.airux.org`.
 
+## Projects
+
+Every task belongs to one project, and a project has at most one runner. The selector in the navigation bar switches the
+project; the board and the *Runner* page show only the selected one. Only tasks of the same project can be linked.
+
+A project cannot be deleted, only archived on the *Projects* page: it then takes no new tasks and its runner starts none.
+It can be restored.
+
+A database from before projects is converted at the first start: every runner becomes a project with its name and tasks,
+and tasks without a runner go to the project `Default`. Make a copy of the database before updating.
+
 ## Tasks
 
 Statuses: `created -> detailing -> todo -> progress -> done`. A task can be moved to any status.
 
 Links: `A depends_on B` keeps runners from starting A until B is done. `A causes B` is only information.
 
-A runner starts a task when it is assigned to the runner, has the status `todo`, and all its dependencies are done.
+A runner starts a task of its project when it has the status `todo` and all its dependencies are done, the oldest first.
 The task moves to `progress`; the agent marks todo items, comments and sets `done` through MCP. If a run ends without
 that, the task stays in `progress` with a comment. Move it to `todo` to run it again. A runner works on one task at a time.
 
@@ -66,6 +77,9 @@ claude mcp add --transport http tasks http://127.0.0.1:8080/mcp
 
 Tools: `list_tasks`, `get_task`, `create_task`, `update_task`, `set_task_status`, `add_comment`, `add_todos`,
 `update_todo`, `remove_todo`, `link_tasks`, `unlink_tasks`.
+
+With the token of a runner the tools see and change only the tasks of its project. Other agents reach all projects: they
+also get `list_projects`, `list_tasks` takes an optional `project_id`, and `create_task` requires it.
 
 ## Environment
 

@@ -5,11 +5,12 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::auth::Scope;
 use crate::model::*;
 use crate::store::{Error, Store};
 use crate::App;
@@ -22,7 +23,11 @@ progress -> done. Before working on a task read it with get_task and set it to p
 finished todo items with update_todo and write important findings with add_comment. Set the task to done only \
 when the work is finished.";
 
-pub async fn handle(State(app): State<Arc<App>>, Json(msg): Json<Value>) -> Response {
+pub async fn handle(
+    State(app): State<Arc<App>>,
+    Extension(scope): Extension<Scope>,
+    Json(msg): Json<Value>,
+) -> Response {
     // Notifications and responses need no answer.
     let (Some(id), Some(method)) = (msg.get("id"), msg["method"].as_str()) else {
         return if msg.is_object() {
@@ -43,14 +48,14 @@ pub async fn handle(State(app): State<Arc<App>>, Json(msg): Json<Value>) -> Resp
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools() }),
+        "tools/list" => json!({ "tools": tools(scope) }),
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
             let args = match &params["arguments"] {
                 Value::Null => json!({}),
                 args => args.clone(),
             };
-            match call(&app.store, name, args) {
+            match call(&app.store, scope, name, args) {
                 Ok(value) => json!({ "content": [{ "type": "text", "text": value.to_string() }] }),
                 Err(e) => json!({ "content": [{ "type": "text", "text": e.to_string() }], "isError": true }),
             }
@@ -66,6 +71,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Json<Value> {
 
 #[derive(Deserialize)]
 struct Filter {
+    project_id: Option<i64>,
     status: Option<Status>,
 }
 
@@ -107,34 +113,95 @@ struct UpdateTodo {
     done: Option<bool>,
 }
 
-fn call(store: &Store, name: &str, args: Value) -> Result<Value, Error> {
+impl Scope {
+    /// The project to work in: a runner has its own one, the user may name any.
+    fn project(self, asked: Option<i64>) -> Result<Option<i64>, Error> {
+        match (self.0, asked) {
+            (Some(own), Some(other)) if own != other => Err(Error::NotFound(format!("project {other} not found"))),
+            (own, asked) => Ok(own.or(asked)),
+        }
+    }
+
+    /// For a runner the tasks of other projects do not exist.
+    fn check(self, store: &Store, task_id: i64) -> Result<(), Error> {
+        match self.0 {
+            Some(own) if store.task_project(task_id)? != own => {
+                Err(Error::NotFound(format!("task {task_id} not found")))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_todo(self, store: &Store, id: i64) -> Result<(), Error> {
+        match self.0 {
+            Some(own) if store.task_project(store.todo_task(id)?)? != own => {
+                Err(Error::NotFound(format!("todo item {id} not found")))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn call(store: &Store, scope: Scope, name: &str, mut args: Value) -> Result<Value, Error> {
     let task = match name {
-        "list_tasks" => return Ok(json!(store.list_tasks(parse::<Filter>(args)?.status)?)),
-        "get_task" => store.task(parse::<Id>(args)?.id)?,
-        "create_task" => store.create_task(parse(args)?)?,
+        "list_projects" if scope.0.is_none() => return Ok(json!(store.list_projects()?)),
+        "list_tasks" => {
+            let Filter { project_id, status } = parse(args)?;
+            return Ok(json!(store.list_tasks(scope.project(project_id)?, status)?));
+        }
+        "get_task" => {
+            let Id { id } = parse(args)?;
+            scope.check(store, id)?;
+            store.task(id)?
+        }
+        "create_task" => {
+            let asked = args.as_object_mut().and_then(|a| a.remove("project_id")).unwrap_or_default();
+            let project_id = scope
+                .project(parse(asked)?)?
+                .ok_or_else(|| Error::Invalid("project_id is required; see list_projects".into()))?;
+            store.create_task(project_id, parse(args)?)?
+        }
         "update_task" => {
             let UpdateTask { id, title, description } = parse(args)?;
+            scope.check(store, id)?;
             store.update_task(id, TaskPatch { title, description, ..Default::default() })?
         }
         "set_task_status" => {
             let SetStatus { id, status } = parse(args)?;
+            scope.check(store, id)?;
             store.update_task(id, TaskPatch { status: Some(status), ..Default::default() })?
         }
         "add_comment" => {
             let AddComment { task_id, body } = parse(args)?;
+            scope.check(store, task_id)?;
             store.add_comment(task_id, Author::Agent, &body)?
         }
         "add_todos" => {
             let AddTodos { task_id, items } = parse(args)?;
+            scope.check(store, task_id)?;
             store.add_todos(task_id, &items)?
         }
         "update_todo" => {
             let UpdateTodo { id, title, description, done } = parse(args)?;
+            scope.check_todo(store, id)?;
             store.update_todo(id, TodoPatch { title, description, done })?
         }
-        "remove_todo" => store.delete_todo(parse::<Id>(args)?.id)?,
-        "link_tasks" => store.add_link(&parse(args)?)?,
-        "unlink_tasks" => store.remove_link(&parse(args)?)?,
+        "remove_todo" => {
+            let Id { id } = parse(args)?;
+            scope.check_todo(store, id)?;
+            store.delete_todo(id)?
+        }
+        "link_tasks" => {
+            let link: Link = parse(args)?;
+            scope.check(store, link.source_id)?;
+            scope.check(store, link.target_id)?;
+            store.add_link(&link)?
+        }
+        "unlink_tasks" => {
+            let link: Link = parse(args)?;
+            scope.check(store, link.source_id)?;
+            store.remove_link(&link)?
+        }
         _ => return Err(Error::Invalid(format!("unknown tool {name}"))),
     };
     if name == "get_task" {
@@ -148,7 +215,8 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T, Error> {
     serde_json::from_value(args).map_err(|e| Error::Invalid(format!("invalid arguments: {e}")))
 }
 
-fn tools() -> Value {
+/// A runner works in its own project, so its tools do not mention projects.
+fn tools(scope: Scope) -> Value {
     let int = |text: &str| json!({ "type": "integer", "description": text });
     let string = |text: &str| json!({ "type": "string", "description": text });
     let status = json!({ "type": "string", "enum": Status::ALL });
@@ -172,7 +240,7 @@ fn tools() -> Value {
             "inputSchema": { "type": "object", "properties": properties, "required": required },
         })
     };
-    json!([
+    let mut tools = vec![
         tool("list_tasks", "List the tasks, optionally only those with a status. `blocked_by` are unfinished dependencies.",
             json!({ "status": status }), &[]),
         tool("get_task", "Get a task with its description, todo list, comments, links and runs.",
@@ -201,5 +269,19 @@ fn tools() -> Value {
         tool("link_tasks", "Link two tasks: `source_id` causes / depends_on `target_id`.",
             link.clone(), &["source_id", "kind", "target_id"]),
         tool("unlink_tasks", "Remove a link between two tasks.", link, &["source_id", "kind", "target_id"]),
-    ])
+    ];
+    if scope.0.is_none() {
+        for tool in &mut tools {
+            let required = match tool["name"].as_str() {
+                Some("list_tasks") => json!([]),
+                Some("create_task") => json!(["project_id", "title"]),
+                _ => continue,
+            };
+            let schema = &mut tool["inputSchema"];
+            schema["properties"]["project_id"] = int("Project id from list_projects.");
+            schema["required"] = required;
+        }
+        tools.insert(0, tool("list_projects", "List the projects. Every task belongs to one.", json!({}), &[]));
+    }
+    json!(tools)
 }

@@ -1,15 +1,15 @@
 import { useState } from 'react'
-import { api, STATUSES, type Runner, type Status, type TaskSummary } from './api'
-import { useAct } from './hooks'
+import { api, STATUSES, type Status, type TaskSummary } from './api'
+import { useAct, useProject } from './hooks'
 
 interface Props {
   tasks: TaskSummary[]
-  runners: Runner[]
   selected?: number
 }
 
-export function Board({ tasks, runners, selected }: Props) {
+export function Board({ tasks, selected }: Props) {
   const act = useAct()
+  const project = useProject()
   const [over, setOver] = useState<Status>()
   return (
     <div className="board">
@@ -40,9 +40,9 @@ export function Board({ tasks, runners, selected }: Props) {
               {status}
               <span className="count">{column.length}</span>
             </h2>
-            {status === 'created' && <NewTask />}
+            {status === 'created' && !project.archived && <NewTask />}
             {column.map((t) => (
-              <Card key={t.id} task={t} runner={runners.find((r) => r.id === t.runner_id)} selected={t.id === selected} />
+              <Card key={t.id} task={t} selected={t.id === selected} />
             ))}
           </section>
         )
@@ -53,6 +53,7 @@ export function Board({ tasks, runners, selected }: Props) {
 
 function NewTask() {
   const act = useAct()
+  const project = useProject()
   const [title, setTitle] = useState('')
   return (
     <form
@@ -60,7 +61,7 @@ function NewTask() {
         e.preventDefault()
         if (!title.trim()) return
         const ok = await act(async () => {
-          location.hash = `#/task/${(await api.createTask(title)).id}`
+          location.hash = `#/${project.id}/task/${(await api.createTask(project.id, title)).id}`
         })
         if (ok) setTitle('')
       }}
@@ -70,11 +71,11 @@ function NewTask() {
   )
 }
 
-function Card({ task, runner, selected }: { task: TaskSummary; runner?: Runner; selected: boolean }) {
+function Card({ task, selected }: { task: TaskSummary; selected: boolean }) {
   return (
     <a
       className={`card ${selected ? 'selected' : ''}`}
-      href={`#/task/${task.id}`}
+      href={`#/${task.project_id}/task/${task.id}`}
       draggable
       onDragStart={(e) => {
         e.dataTransfer.setData('text/task', String(task.id))
@@ -87,12 +88,6 @@ function Card({ task, runner, selected }: { task: TaskSummary; runner?: Runner; 
         {task.todo_total > 0 && (
           <span>
             {task.todo_done}/{task.todo_total} todo
-          </span>
-        )}
-        {runner && (
-          <span>
-            <i className={`dot ${runner.online ? 'online' : 'offline'}`} title={runner.online ? 'online' : 'offline'} />
-            {runner.name}
           </span>
         )}
         {task.running && <span className="badge running">running</span>}

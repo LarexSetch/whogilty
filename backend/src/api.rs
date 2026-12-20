@@ -44,7 +44,10 @@ type S = State<Arc<App>>;
 
 pub fn user_routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/tasks", get(list_tasks).post(create_task))
+        .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{id}", patch(update_project))
+        .route("/projects/{id}/tasks", get(list_tasks).post(create_task))
+        .route("/projects/{id}/runner", get(project_runner).post(create_runner))
         .route("/tasks/{id}", get(get_task).patch(update_task).delete(delete_task))
         .route("/tasks/{id}/todos", post(add_todo))
         .route("/tasks/{id}/comments", post(add_comment))
@@ -53,7 +56,6 @@ pub fn user_routes() -> Router<Arc<App>> {
         .route("/links/{source}/{kind}/{target}", delete(remove_link))
         .route("/runs/{id}", get(get_run))
         .route("/runs/{id}/cancel", post(cancel_run))
-        .route("/runners", get(list_runners).post(create_runner))
         .route("/runners/{id}", get(get_runner).put(update_runner).delete(delete_runner))
         .route("/runners/{id}/token", post(rotate_token))
         .route("/runners/{id}/runs", get(list_runs))
@@ -67,17 +69,33 @@ pub fn runner_routes() -> Router<Arc<App>> {
         .route("/runs/{id}/finish", post(finish))
 }
 
+async fn list_projects(State(app): S) -> Reply<Vec<Project>> {
+    Ok(Json(app.store.list_projects()?))
+}
+
+async fn create_project(State(app): S, Json(new): Json<NewProject>) -> Reply<Project> {
+    Ok(Json(app.store.create_project(&new.name)?))
+}
+
+async fn update_project(State(app): S, Path(id): Path<i64>, Json(patch): Json<ProjectPatch>) -> Reply<Project> {
+    Ok(Json(app.store.update_project(id, &patch)?))
+}
+
 #[derive(Deserialize)]
 struct TaskFilter {
     status: Option<Status>,
 }
 
-async fn list_tasks(State(app): S, Query(filter): Query<TaskFilter>) -> Reply<Vec<TaskSummary>> {
-    Ok(Json(app.store.list_tasks(filter.status)?))
+async fn list_tasks(
+    State(app): S,
+    Path(project_id): Path<i64>,
+    Query(filter): Query<TaskFilter>,
+) -> Reply<Vec<TaskSummary>> {
+    Ok(Json(app.store.list_tasks(Some(project_id), filter.status)?))
 }
 
-async fn create_task(State(app): S, Json(new): Json<NewTask>) -> Reply<Task> {
-    Ok(Json(app.store.create_task(new)?))
+async fn create_task(State(app): S, Path(project_id): Path<i64>, Json(new): Json<NewTask>) -> Reply<Task> {
+    Ok(Json(app.store.create_task(project_id, new)?))
 }
 
 async fn get_task(State(app): S, Path(id): Path<i64>) -> Reply<Task> {
@@ -134,12 +152,16 @@ async fn cancel_run(State(app): S, Path(id): Path<i64>) -> Result<StatusCode, Ap
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list_runners(State(app): S) -> Reply<Vec<Runner>> {
-    Ok(Json(app.store.list_runners()?))
+async fn project_runner(State(app): S, Path(project_id): Path<i64>) -> Reply<Option<Runner>> {
+    Ok(Json(app.store.project_runner(project_id)?))
 }
 
-async fn create_runner(State(app): S, Json(input): Json<RunnerInput>) -> Reply<Runner> {
-    Ok(Json(app.store.create_runner(&input)?))
+async fn create_runner(
+    State(app): S,
+    Path(project_id): Path<i64>,
+    Json(input): Json<RunnerInput>,
+) -> Reply<Runner> {
+    Ok(Json(app.store.create_runner(project_id, &input)?))
 }
 
 async fn get_runner(State(app): S, Path(id): Path<i64>) -> Reply<Runner> {
